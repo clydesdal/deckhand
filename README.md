@@ -10,6 +10,8 @@ label, a colour, an icon and an action: a hotkey, typed text, or a program to la
 The default layout covers cut/copy/paste, undo/redo and screen capture (snip,
 full screen, window, record).
 
+![A Mirabox N1 (left) and a Stream Deck (right), both driven by DeckHand with the default layouts](assets/decks.jpg)
+
 ## Features
 
 - Icons from your own PNG/JPG files, or from the built-in Windows *Segoe Fluent Icons* font
