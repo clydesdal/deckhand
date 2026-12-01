@@ -112,3 +112,159 @@ label = "Screenshots"
 color = "#2c3e50"
 glyph = "E8B7"
 action = { type = "run", command = "%USERPROFILE%\\Pictures\\Screenshots" }
+
+# ======================================================================
+# Mirabox N1 (ActionRing): 15 keys in five rows of three, numbered 0-14:
+#
+#    0  1  2
+#    3  4  5
+#    6  7  8
+#    9 10 11
+#   12 13 14
+#
+# Its keys take the same settings as the Stream Deck's, under [[n1.button]].
+# The strip above the keys has three segments (0 left .. 2 right), over the
+# two side buttons and the knob: [[n1.strip]] gives each a picture.
+# [n1.knob] left/right run once per click turned; press when pushed in.
+# [n1.side] a/b are the two side buttons.
+# Media keys: volumeup, volumedown, mute, playpause, nexttrack, prevtrack, stop.
+
+[n1]
+brightness = 70
+
+[n1.knob]
+left = { type = "hotkey", keys = "volumedown" }
+right = { type = "hotkey", keys = "volumeup" }
+press = { type = "hotkey", keys = "mute" }
+
+[n1.side]
+a = { type = "hotkey", keys = "alt+tab" }
+b = { type = "hotkey", keys = "win+d" }
+
+[[n1.strip]]
+segment = 0
+label = "Switch"
+color = "#34495e"
+glyph = "E8AB"
+
+[[n1.strip]]
+segment = 1
+label = "Desktop"
+color = "#34495e"
+glyph = "E7F4"
+
+[[n1.strip]]
+segment = 2
+label = "Volume"
+color = "#16a085"
+glyph = "E767"
+
+# ---- row 1: media ----
+[[n1.button]]
+key = 0
+label = "Previous"
+color = "#8e44ad"
+glyph = "E892"
+action = { type = "hotkey", keys = "prevtrack" }
+
+[[n1.button]]
+key = 1
+label = "Play/Pause"
+color = "#8e44ad"
+glyph = "E768"
+action = { type = "hotkey", keys = "playpause" }
+
+[[n1.button]]
+key = 2
+label = "Next"
+color = "#8e44ad"
+glyph = "E893"
+action = { type = "hotkey", keys = "nexttrack" }
+
+# ---- row 2: clipboard ----
+[[n1.button]]
+key = 3
+label = "Cut"
+color = "#c0392b"
+glyph = "E8C6"
+action = { type = "hotkey", keys = "ctrl+x" }
+
+[[n1.button]]
+key = 4
+label = "Copy"
+color = "#2980b9"
+glyph = "E8C8"
+action = { type = "hotkey", keys = "ctrl+c" }
+
+[[n1.button]]
+key = 5
+label = "Paste"
+color = "#27ae60"
+glyph = "E77F"
+action = { type = "hotkey", keys = "ctrl+v" }
+
+# ---- row 3: editing ----
+[[n1.button]]
+key = 6
+label = "Undo"
+color = "#7f8c8d"
+glyph = "E7A7"
+action = { type = "hotkey", keys = "ctrl+z" }
+
+[[n1.button]]
+key = 7
+label = "Redo"
+color = "#7f8c8d"
+glyph = "E7A6"
+action = { type = "hotkey", keys = "ctrl+y" }
+
+[[n1.button]]
+key = 8
+label = "Save"
+color = "#2c3e50"
+glyph = "E74E"
+action = { type = "hotkey", keys = "ctrl+s" }
+
+# ---- row 4: windows ----
+[[n1.button]]
+key = 9
+label = "Snip"
+color = "#d35400"
+glyph = "E7A8"
+action = { type = "hotkey", keys = "win+shift+s" }
+
+[[n1.button]]
+key = 10
+label = "Explorer"
+color = "#f39c12"
+glyph = "E8B7"
+action = { type = "hotkey", keys = "win+e" }
+
+[[n1.button]]
+key = 11
+label = "Task View"
+color = "#2980b9"
+glyph = "E7C4"
+action = { type = "hotkey", keys = "win+tab" }
+
+# ---- row 5: system ----
+[[n1.button]]
+key = 12
+label = "Calculator"
+color = "#16a085"
+glyph = "E8EF"
+action = { type = "run", command = "calc" }
+
+[[n1.button]]
+key = 13
+label = "Settings"
+color = "#7f8c8d"
+glyph = "E713"
+action = { type = "hotkey", keys = "win+i" }
+
+[[n1.button]]
+key = 14
+label = "Lock"
+color = "#c0392b"
+glyph = "E72E"
+action = { type = "hotkey", keys = "win+l" }

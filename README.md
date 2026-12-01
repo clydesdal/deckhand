@@ -2,8 +2,9 @@
 
 ![icon](assets/icon.png)
 
-A small Rust system-tray app that drives an Elgato Stream Deck (15-key) **without
-the Elgato software**. Keys are set up in a plain `config.toml`. Each key gets a
+A small Rust system-tray app that drives an Elgato Stream Deck (15-key) and a
+Mirabox N1 (sold as the ActionRing stream dock) **without their makers' software**.
+Both can be plugged in at once, each with its own layout. Keys are set up in a plain `config.toml`. Each key gets a
 label, a colour, an icon and an action: a hotkey, typed text, or a program to launch.
 
 The default layout covers cut/copy/paste, undo/redo and screen capture (snip,
@@ -54,7 +55,53 @@ action = { type = "hotkey", keys = "ctrl+shift+s" }
 ```
 
 Hotkeys can combine `ctrl`, `shift`, `alt` and `win` with letters, digits,
-`f1`–`f24`, `printscreen`, `enter`, `tab`, `esc`, `delete`, the arrow keys and so on.
+`f1`–`f24`, `printscreen`, `enter`, `tab`, `esc`, `delete`, the arrow keys and so on,
+and the media keys `volumeup`, `volumedown`, `mute`, `playpause`, `nexttrack`,
+`prevtrack` and `stop`.
+
+## Mirabox N1 (ActionRing)
+
+The N1 has 15 keys in five rows of three, a strip of screen above them in three
+segments, a knob that turns and presses, and two side buttons. Its part of
+`config.toml` is under `[n1]`:
+
+```
+ 0  1  2
+ 3  4  5
+ 6  7  8
+ 9 10 11
+12 13 14
+```
+
+```toml
+[n1]
+brightness = 70                 # optional; the Stream Deck's otherwise
+
+[[n1.button]]                   # same settings as a Stream Deck key
+key = 0
+label = "Play/Pause"
+glyph = "E768"
+action = { type = "hotkey", keys = "playpause" }
+
+[[n1.strip]]                    # a picture on the strip, 0 left .. 2 right
+segment = 2
+label = "Volume"
+glyph = "E767"
+
+[n1.knob]                       # left/right run once per click turned
+left = { type = "hotkey", keys = "volumedown" }
+right = { type = "hotkey", keys = "volumeup" }
+press = { type = "hotkey", keys = "mute" }
+
+[n1.side]                       # the two side buttons
+a = { type = "hotkey", keys = "alt+tab" }
+b = { type = "hotkey", keys = "win+d" }
+```
+
+Out of the box the N1 runs as a number pad with its own pictures. DeckHand
+switches it into PC mode and keeps talking to it every two seconds, as it needs;
+when DeckHand quits or pauses, the deck goes back to its own mode by itself.
+Close the maker's Stream Dock / VSD Craft app first, as with Elgato's.
 
 ## Icon
 

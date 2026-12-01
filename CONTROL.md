@@ -5,6 +5,10 @@ Only one program can drive the Stream Deck at a time. If another program
 (release the device, stay in the tray) or **quit**, then hands it back with
 **resume** when done.
 
+Pause and quit release every deck DeckHand drives: the Stream Deck and the
+Mirabox N1 alike. The N1 then goes back to its own number-pad mode a few seconds
+later, once DeckHand's keep-alive stops.
+
 ## Option 1 – command line (simplest)
 
 ```

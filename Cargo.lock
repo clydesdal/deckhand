@@ -389,6 +389,7 @@ dependencies = [
  "anyhow",
  "elgato-streamdeck",
  "enigo",
+ "hidapi",
  "image",
  "imageproc",
  "serde",

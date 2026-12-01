@@ -1,11 +1,16 @@
-//! DeckHand – drives an Elgato Stream Deck without the Elgato software.
+//! DeckHand – drives an Elgato Stream Deck, and a Mirabox N1 (ActionRing),
+//! without their makers' software.
 //!
 //! Lives in the system tray. Reads `config.toml`, draws an icon on each key,
-//! and fires keyboard shortcuts / commands when keys are pressed. Edit
-//! config.toml while it is running and the deck reloads automatically.
+//! and fires keyboard shortcuts / commands when keys are pressed (and, on the
+//! N1, when its knob turns or its side buttons are pressed). Edit config.toml
+//! while it is running and the decks reload automatically. Both decks can be
+//! plugged in at once: each has its own thread and its own part of the config.
 
 // Release builds are a GUI app (no console window). Debug builds keep the console.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod n1;
 
 use std::{
     collections::HashMap,
@@ -18,7 +23,7 @@ use std::{
         atomic::{AtomicBool, AtomicU8, Ordering},
     },
     thread,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use ab_glyph::{FontVec, PxScale};
@@ -44,6 +49,10 @@ static RELOAD: AtomicBool = AtomicBool::new(false);
 static PAUSED: AtomicBool = AtomicBool::new(false);
 /// manual-reset event, signalled while the deck is released (handle as usize)
 static PAUSED_ACK: OnceLock<usize> = OnceLock::new();
+/// How many deck threads have let go of their deck while paused.
+static PAUSED_WORKERS: AtomicU8 = AtomicU8::new(0);
+/// The deck threads: the Stream Deck's and the N1's.
+const WORKERS: u8 = 2;
 
 // Names other programs use to control a running instance (see CONTROL.md).
 const MUTEX_NAME: &str = r"Local\DeckHand.SingleInstance";
@@ -74,8 +83,56 @@ fn log(msg: impl AsRef<str>) {
 struct Config {
     #[serde(default = "default_brightness")]
     brightness: u8,
+    /// The Stream Deck's keys.
     #[serde(default, rename = "button")]
     buttons: Vec<Button>,
+    /// The N1's keys, strip, knob and side buttons.
+    #[serde(default)]
+    n1: N1Config,
+}
+
+#[derive(Deserialize, Default, Clone)]
+struct N1Config {
+    /// Its own brightness; the Stream Deck's if not given.
+    brightness: Option<u8>,
+    #[serde(default, rename = "button")]
+    buttons: Vec<Button>,
+    /// What the three segments of the strip above the keys show.
+    #[serde(default)]
+    strip: Vec<StripSegment>,
+    #[serde(default)]
+    knob: Knob,
+    /// The two buttons on the side.
+    #[serde(default)]
+    side: SideButtons,
+}
+
+/// One segment of the N1's strip: a picture, no action.
+#[derive(Deserialize, Clone)]
+struct StripSegment {
+    /// 0 left, 1 middle, 2 right
+    segment: u8,
+    #[serde(default)]
+    label: String,
+    #[serde(default = "default_color")]
+    color: String,
+    icon: Option<String>,
+    glyph: Option<String>,
+}
+
+#[derive(Deserialize, Default, Clone)]
+struct Knob {
+    /// each click turned to the left
+    left: Option<Action>,
+    /// each click turned to the right
+    right: Option<Action>,
+    press: Option<Action>,
+}
+
+#[derive(Deserialize, Default, Clone)]
+struct SideButtons {
+    a: Option<Action>,
+    b: Option<Action>,
 }
 
 fn default_brightness() -> u8 {
@@ -113,11 +170,15 @@ enum Action {
     Run { command: String },
 }
 
-fn load_config(path: &Path) -> Result<HashMap<u8, Button>> {
+fn load_config(path: &Path) -> Result<Config> {
     let txt = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     let cfg: Config = toml::from_str(&txt).context("parsing config.toml")?;
     BRIGHTNESS.store(cfg.brightness, Ordering::Relaxed);
-    Ok(cfg.buttons.into_iter().map(|b| (b.key, b)).collect())
+    Ok(cfg)
+}
+
+fn by_key(buttons: &[Button]) -> HashMap<u8, Button> {
+    buttons.iter().map(|b| (b.key, b.clone())).collect()
 }
 
 /// Finds config.toml: command-line arg, then next to the exe (or a parent of
@@ -180,16 +241,26 @@ fn parse_color(s: &str) -> Rgba<u8> {
     Rgba([(v >> 16) as u8, (v >> 8) as u8, v as u8, 255])
 }
 
+/// The Stream Deck's key picture.
 fn render_button(b: &Button, base_dir: &Path, fonts: &Fonts, pressed: bool) -> DynamicImage {
+    render_face(b, base_dir, fonts, pressed, KEY_PX, KEY_PX)
+}
+
+/// A key's picture at `w`×`h`: the colour all over, the icon and the label
+/// laid out as on a 72-pixel key and scaled to the smaller side.
+fn render_face(b: &Button, base_dir: &Path, fonts: &Fonts, pressed: bool, w: u32, h: u32) -> DynamicImage {
+    let k = w.min(h) as f32 / KEY_PX as f32;
+    let px = |v: f32| (v * k).round();
+    let (wi, hi) = (w as i32, h as i32);
     let mut bg = parse_color(&b.color);
     if pressed {
         for c in &mut bg.0[..3] {
             *c = c.saturating_add(70);
         }
     }
-    let mut img = RgbaImage::from_pixel(KEY_PX, KEY_PX, bg);
+    let mut img = RgbaImage::from_pixel(w, h, bg);
     let has_label = !b.label.is_empty();
-    let icon_area = if has_label { 48 } else { 64 };
+    let icon_area = px(if has_label { 48.0 } else { 64.0 }) as u32;
     let white = Rgba([255, 255, 255, 255]);
 
     let mut drew_icon = false;
@@ -199,8 +270,8 @@ fn render_button(b: &Button, base_dir: &Path, fonts: &Fonts, pressed: bool) -> D
         match image::open(base_dir.join(icon)) {
             Ok(i) => {
                 let i = i.resize(icon_area, icon_area, FilterType::Lanczos3).to_rgba8();
-                let x = (KEY_PX - i.width()) / 2;
-                let y = if has_label { 4 } else { (KEY_PX - i.height()) / 2 };
+                let x = (w - i.width()) / 2;
+                let y = if has_label { px(4.0) as u32 } else { (h - i.height()) / 2 };
                 image::imageops::overlay(&mut img, &i, x as i64, y as i64);
                 drew_icon = true;
             }
@@ -213,10 +284,10 @@ fn render_button(b: &Button, base_dir: &Path, fonts: &Fonts, pressed: bool) -> D
         if let (Some(g), Some(font)) = (&b.glyph, &fonts.icons) {
             if let Some(ch) = u32::from_str_radix(g, 16).ok().and_then(char::from_u32) {
                 let s = ch.to_string();
-                let scale = PxScale::from(if has_label { 36.0 } else { 46.0 });
-                let (w, h) = text_size(scale, font, &s);
-                let x = (KEY_PX as i32 - w as i32) / 2;
-                let y = if has_label { 8 } else { (KEY_PX as i32 - h as i32) / 2 };
+                let scale = PxScale::from(px(if has_label { 36.0 } else { 46.0 }));
+                let (tw, th) = text_size(scale, font, &s);
+                let x = (wi - tw as i32) / 2;
+                let y = if has_label { px(8.0) as i32 } else { (hi - th as i32) / 2 };
                 draw_text_mut(&mut img, white, x, y, scale, font, &s);
                 drew_icon = true;
             }
@@ -225,18 +296,18 @@ fn render_button(b: &Button, base_dir: &Path, fonts: &Fonts, pressed: bool) -> D
 
     // 3. label (bottom if there is an icon, centred otherwise)
     if has_label {
-        let mut size = if drew_icon { 15.0 } else { 20.0 };
+        let mut size = px(if drew_icon { 15.0 } else { 20.0 });
         let mut scale = PxScale::from(size);
-        while text_size(scale, &fonts.text, &b.label).0 > KEY_PX - 4 && size > 8.0 {
+        while text_size(scale, &fonts.text, &b.label).0 as i32 > wi - 4 && size > 8.0 {
             size -= 1.0;
             scale = PxScale::from(size);
         }
-        let (w, h) = text_size(scale, &fonts.text, &b.label);
-        let x = (KEY_PX as i32 - w as i32) / 2;
+        let (tw, th) = text_size(scale, &fonts.text, &b.label);
+        let x = (wi - tw as i32) / 2;
         let y = if drew_icon {
-            KEY_PX as i32 - h as i32 - 6
+            hi - th as i32 - px(6.0) as i32
         } else {
-            (KEY_PX as i32 - h as i32) / 2
+            (hi - th as i32) / 2
         };
         draw_text_mut(&mut img, white, x, y, scale, &fonts.text, &b.label);
     }
@@ -268,6 +339,13 @@ fn parse_key(name: &str) -> Result<Key> {
         "left" => Key::LeftArrow,
         "right" => Key::RightArrow,
         "printscreen" | "prtsc" | "print" => Key::Other(0x2C), // VK_SNAPSHOT
+        "volumeup" => Key::VolumeUp,
+        "volumedown" => Key::VolumeDown,
+        "mute" | "volumemute" => Key::VolumeMute,
+        "playpause" => Key::MediaPlayPause,
+        "nexttrack" => Key::MediaNextTrack,
+        "prevtrack" => Key::MediaPrevTrack,
+        "stop" | "mediastop" => Key::MediaStop,
         f if f.starts_with('f') && f.len() > 1 && f[1..].parse::<u32>().is_ok() => {
             let num: u32 = f[1..].parse()?;
             if !(1..=24).contains(&num) {
@@ -334,13 +412,54 @@ fn mtime(p: &Path) -> Option<SystemTime> {
     fs::metadata(p).and_then(|m| m.modified()).ok()
 }
 
-/// Runs forever (until QUIT): connects, serves key presses, reconnects if the
-/// deck is unplugged.
-fn deck_worker(config_path: PathBuf, status: Arc<Mutex<String>>) {
-    let set_status = |s: String| {
+/// Each deck thread's line in the tray's status (empty: nothing to say).
+type Status = Arc<Mutex<Vec<String>>>;
+
+fn set_status_line(status: &Status, slot: usize, s: String) {
+    if !s.is_empty() {
         log(&s);
-        *status.lock().unwrap() = s;
+    }
+    status.lock().unwrap()[slot] = s;
+}
+
+/// A deck thread has let go of its deck for the pause (or taken it back);
+/// the pause is acknowledged once every thread has.
+fn worker_paused(on: bool) {
+    let n = if on {
+        PAUSED_WORKERS.fetch_add(1, Ordering::SeqCst) + 1
+    } else {
+        PAUSED_WORKERS.fetch_sub(1, Ordering::SeqCst) - 1
     };
+    set_paused_ack(n >= WORKERS);
+}
+
+/// Waits out a pause, with the deck already let go.
+fn sit_out_pause() {
+    worker_paused(true);
+    while PAUSED.load(Ordering::Relaxed) && !QUIT.load(Ordering::Relaxed) {
+        thread::sleep(Duration::from_millis(100));
+    }
+    worker_paused(false);
+}
+
+/// Sleeps about two seconds between looks for a deck; false if quitting.
+fn wait_to_retry() -> bool {
+    for _ in 0..20 {
+        if QUIT.load(Ordering::Relaxed) {
+            return false;
+        }
+        if PAUSED.load(Ordering::Relaxed) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    true
+}
+
+/// Runs forever (until QUIT): connects to a Stream Deck, serves key presses,
+/// reconnects if the deck is unplugged.
+fn elgato_worker(config_path: PathBuf, status: Status, slot: usize) {
+    let set_status = |s: String| set_status_line(&status, slot, s);
     let base_dir = config_path.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
 
     let fonts = match Fonts::load() {
@@ -359,7 +478,7 @@ fn deck_worker(config_path: PathBuf, status: Arc<Mutex<String>>) {
     };
 
     let mut buttons = match load_config(&config_path) {
-        Ok(b) => b,
+        Ok(c) => by_key(&c.buttons),
         Err(e) => {
             set_status(format!("Config error: {e:#}"));
             HashMap::new()
@@ -372,11 +491,7 @@ fn deck_worker(config_path: PathBuf, status: Arc<Mutex<String>>) {
         // ---- paused: deck is released for another program ----
         if PAUSED.load(Ordering::Relaxed) {
             set_status("Paused – deck released for other programs".into());
-            set_paused_ack(true);
-            while PAUSED.load(Ordering::Relaxed) && !QUIT.load(Ordering::Relaxed) {
-                thread::sleep(Duration::from_millis(100));
-            }
-            set_paused_ack(false);
+            sit_out_pause();
             waiting_logged = false;
             continue;
         }
@@ -397,14 +512,8 @@ fn deck_worker(config_path: PathBuf, status: Arc<Mutex<String>>) {
                     set_status("Waiting for Stream Deck… (is the Elgato app running?)".into());
                     waiting_logged = true;
                 }
-                for _ in 0..20 {
-                    if QUIT.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    if PAUSED.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    thread::sleep(Duration::from_millis(100));
+                if !wait_to_retry() {
+                    return;
                 }
                 continue;
             }
@@ -444,8 +553,8 @@ fn deck_worker(config_path: PathBuf, status: Arc<Mutex<String>>) {
                 if m != last_mtime || RELOAD.swap(false, Ordering::Relaxed) {
                     last_mtime = m;
                     match load_config(&config_path) {
-                        Ok(b) => {
-                            buttons = b;
+                        Ok(c) => {
+                            buttons = by_key(&c.buttons);
                             draw_all(&deck, &buttons, &base_dir, &fonts)?;
                             log("config reloaded");
                         }
@@ -463,6 +572,141 @@ fn deck_worker(config_path: PathBuf, status: Arc<Mutex<String>>) {
 
         if let Err(e) = result {
             set_status(format!("Disconnected ({e}) – retrying…"));
+            thread::sleep(Duration::from_secs(1));
+        }
+    }
+}
+
+// -------------------------------------------------------------- N1 worker ----
+
+/// A strip segment drawn as a key face.
+fn strip_face(s: &StripSegment) -> Button {
+    Button {
+        key: s.segment,
+        label: s.label.clone(),
+        color: s.color.clone(),
+        icon: s.icon.clone(),
+        glyph: s.glyph.clone(),
+        action: Action::Text { text: String::new() },
+    }
+}
+
+fn draw_n1_key(deck: &n1::N1, b: &Button, base: &Path, fonts: &Fonts, pressed: bool) -> Result<()> {
+    deck.set_key_image(b.key, &render_face(b, base, fonts, pressed, n1::KEY_W, n1::KEY_H))
+}
+
+/// Every key and strip segment of the N1 drawn afresh.
+fn draw_n1(deck: &n1::N1, cfg: &N1Config, brightness: u8, base: &Path, fonts: &Fonts) -> Result<()> {
+    deck.set_brightness(brightness)?;
+    deck.clear_all()?;
+    for b in cfg.buttons.iter().filter(|b| b.key < n1::KEYS) {
+        draw_n1_key(deck, b, base, fonts, false)?;
+        // The deck takes pictures best with a breath between them.
+        thread::sleep(Duration::from_millis(10));
+    }
+    for s in cfg.strip.iter().filter(|s| s.segment < n1::STRIP_SEGMENTS) {
+        let img = render_face(&strip_face(s), base, fonts, false, n1::STRIP_PX, n1::STRIP_PX);
+        deck.set_strip_image(s.segment, &img)?;
+        thread::sleep(Duration::from_millis(10));
+    }
+    deck.flush()
+}
+
+fn act(enigo: &mut Enigo, action: Option<&Action>, what: &str) {
+    if let Some(a) = action {
+        log(format!("N1 {what}"));
+        if let Err(e) = run_action(enigo, a) {
+            log(format!("N1 {what}: action failed: {e}"));
+        }
+    }
+}
+
+/// Runs forever (until QUIT): connects to an N1 when there is one, keeps it
+/// in PC mode with its keep-alive, serves its keys, knob and side buttons.
+fn n1_worker(config_path: PathBuf, status: Status, slot: usize) {
+    use n1::{Input, Side};
+    let set_status = |s: String| set_status_line(&status, slot, s);
+    let base_dir = config_path.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
+    let Ok(fonts) = Fonts::load() else { return };
+    let Ok(mut enigo) = Enigo::new(&Settings::default()) else { return };
+    let load = || load_config(&config_path).map(|c| (c.n1.brightness.unwrap_or(c.brightness), c.n1));
+    let (mut brightness, mut cfg) = load().unwrap_or_else(|_| (default_brightness(), N1Config::default()));
+    let mut last_mtime = mtime(&config_path);
+
+    while !QUIT.load(Ordering::Relaxed) {
+        if PAUSED.load(Ordering::Relaxed) {
+            set_status(String::new());
+            sit_out_pause();
+            continue;
+        }
+        let connected = hidapi::HidApi::new()
+            .map_err(anyhow::Error::from)
+            .and_then(|api| n1::N1::connect(&api, brightness));
+        let deck = match connected {
+            Ok(d) => d,
+            Err(_) => {
+                if !wait_to_retry() {
+                    return;
+                }
+                continue;
+            }
+        };
+        set_status("Connected: Mirabox N1 (15 keys, knob)".into());
+
+        let result = (|| -> Result<()> {
+            draw_n1(&deck, &cfg, brightness, &base_dir, &fonts)?;
+            let mut keys = by_key(&cfg.buttons);
+            let mut alive = Instant::now();
+            while !QUIT.load(Ordering::Relaxed) && !PAUSED.load(Ordering::Relaxed) {
+                if let Some(input) = deck.read(Duration::from_millis(200))? {
+                    match input {
+                        Input::KeyDown(k) => {
+                            if let Some(b) = keys.get(&k) {
+                                draw_n1_key(&deck, b, &base_dir, &fonts, true)?;
+                                deck.flush()?;
+                                act(&mut enigo, Some(&b.action), &format!("key {k}: {}", b.label));
+                            }
+                        }
+                        Input::KeyUp(k) => {
+                            if let Some(b) = keys.get(&k) {
+                                draw_n1_key(&deck, b, &base_dir, &fonts, false)?;
+                                deck.flush()?;
+                            }
+                        }
+                        Input::KnobLeft => act(&mut enigo, cfg.knob.left.as_ref(), "knob left"),
+                        Input::KnobRight => act(&mut enigo, cfg.knob.right.as_ref(), "knob right"),
+                        Input::KnobDown => act(&mut enigo, cfg.knob.press.as_ref(), "knob press"),
+                        Input::ButtonDown(Side::A) => act(&mut enigo, cfg.side.a.as_ref(), "side button A"),
+                        Input::ButtonDown(Side::B) => act(&mut enigo, cfg.side.b.as_ref(), "side button B"),
+                        Input::KnobUp | Input::ButtonUp(_) => {}
+                    }
+                }
+                if alive.elapsed() >= n1::KEEP_ALIVE {
+                    deck.keep_alive()?;
+                    alive = Instant::now();
+                }
+                // hot-reload: the file changed, or "Reload" (which the
+                // Stream Deck's thread clears) was clicked
+                let m = mtime(&config_path);
+                if m != last_mtime || RELOAD.load(Ordering::Relaxed) {
+                    last_mtime = m;
+                    match load() {
+                        Ok((b, c)) => {
+                            (brightness, cfg) = (b, c);
+                            keys = by_key(&cfg.buttons);
+                            draw_n1(&deck, &cfg, brightness, &base_dir, &fonts)?;
+                            log("N1: config reloaded");
+                        }
+                        Err(e) => log(format!("N1: config error (keeping old layout): {e:#}")),
+                    }
+                }
+            }
+            // Blank it; with no keep-alive it goes back to its own mode.
+            deck.clear_all()?;
+            Ok(())
+        })();
+        if let Err(e) = result {
+            set_status(format!("N1 disconnected ({e}) – retrying…"));
             thread::sleep(Duration::from_secs(1));
         }
     }
@@ -674,11 +918,17 @@ fn run() -> Result<()> {
     let _ = PAUSED_ACK.set(create_event(EV_PAUSED, true));
 
     // ---- deck thread ----
-    let status = Arc::new(Mutex::new(String::from("Starting…")));
-    let worker = {
-        let (p, s) = (config_path.clone(), status.clone());
-        thread::spawn(move || deck_worker(p, s))
-    };
+    let status: Status = Arc::new(Mutex::new(vec![String::from("Starting…"), String::new()]));
+    let workers = [
+        {
+            let (p, s) = (config_path.clone(), status.clone());
+            thread::spawn(move || elgato_worker(p, s, 0))
+        },
+        {
+            let (p, s) = (config_path.clone(), status.clone());
+            thread::spawn(move || n1_worker(p, s, 1))
+        },
+    ];
 
     // ---- tray menu ----
     let title = MenuItem::new(APP_NAME, false, None);
@@ -772,9 +1022,10 @@ fn run() -> Result<()> {
             pause.set_checked(paused);
         }
 
-        let s = status.lock().unwrap().clone();
+        let lines: Vec<String> = status.lock().unwrap().iter().filter(|l| !l.is_empty()).cloned().collect();
+        let s = lines.join("\n");
         if s != last_status {
-            status_item.set_text(&s);
+            status_item.set_text(lines.join(" · "));
             let _ = tray.set_tooltip(Some(format!("{APP_NAME}\n{s}")));
             last_status = s;
         }
@@ -785,7 +1036,9 @@ fn run() -> Result<()> {
         thread::sleep(Duration::from_millis(30));
     }
 
-    let _ = worker.join();
+    for w in workers {
+        let _ = w.join();
+    }
     drop(tray);
     log("quit");
     Ok(())
@@ -798,5 +1051,43 @@ fn main() {
     if let Err(e) = run() {
         log(format!("fatal: {e:#}"));
         error_box(&format!("{e:#}"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The config shipped with DeckHand reads, with its N1 section.
+    #[test]
+    fn the_default_config_reads_with_its_n1_part() {
+        let cfg: Config = toml::from_str(DEFAULT_CONFIG).unwrap();
+        assert!(!cfg.buttons.is_empty());
+        assert_eq!(cfg.n1.buttons.len(), 15);
+        assert!(cfg.n1.buttons.iter().all(|b| b.key < n1::KEYS));
+        assert_eq!(cfg.n1.strip.len(), 3);
+        assert!(cfg.n1.knob.left.is_some() && cfg.n1.knob.right.is_some() && cfg.n1.knob.press.is_some());
+        assert!(cfg.n1.side.a.is_some() && cfg.n1.side.b.is_some());
+        // The media keys it names are ones DeckHand knows.
+        for k in ["volumeup", "volumedown", "mute", "playpause", "nexttrack", "prevtrack"] {
+            parse_key(k).unwrap();
+        }
+    }
+
+    /// A config with no N1 part still reads (the N1 then has nothing on it).
+    #[test]
+    fn a_config_without_an_n1_part_reads() {
+        let cfg: Config = toml::from_str("brightness = 50\n").unwrap();
+        assert!(cfg.n1.buttons.is_empty() && cfg.n1.knob.left.is_none());
+    }
+
+    /// Key pictures are drawn at the size asked for: the N1's keys are wider than tall.
+    #[test]
+    fn faces_are_drawn_at_the_deck_size() {
+        let fonts = Fonts::load().unwrap();
+        let b = Button { key: 0, label: "Copy".into(), color: "#2980b9".into(), icon: None, glyph: Some("E8C8".into()), action: Action::Text { text: String::new() } };
+        let img = render_face(&b, Path::new("."), &fonts, false, n1::KEY_W, n1::KEY_H);
+        assert_eq!((img.width(), img.height()), (n1::KEY_W, n1::KEY_H));
+        assert_eq!((render_button(&b, Path::new("."), &fonts, false).width()), KEY_PX);
     }
 }
