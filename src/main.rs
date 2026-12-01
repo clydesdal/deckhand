@@ -97,7 +97,8 @@ struct N1Config {
     brightness: Option<u8>,
     #[serde(default, rename = "button")]
     buttons: Vec<Button>,
-    /// What the three segments of the strip above the keys show.
+    /// Pictures for the strip above the keys, in place of the ones it draws
+    /// for the side buttons and the knob.
     #[serde(default)]
     strip: Vec<StripSegment>,
     #[serde(default)]
@@ -107,7 +108,8 @@ struct N1Config {
     side: SideButtons,
 }
 
-/// One segment of the N1's strip: a picture, no action.
+/// One segment of the N1's strip given its own picture, in place of the
+/// side button's or knob's under it.
 #[derive(Deserialize, Clone)]
 struct StripSegment {
     /// 0 left, 1 middle, 2 right
@@ -120,6 +122,7 @@ struct StripSegment {
     glyph: Option<String>,
 }
 
+/// The knob, and how its segment of the strip (the right one) looks.
 #[derive(Deserialize, Default, Clone)]
 struct Knob {
     /// each click turned to the left
@@ -127,12 +130,145 @@ struct Knob {
     /// each click turned to the right
     right: Option<Action>,
     press: Option<Action>,
+    #[serde(default)]
+    label: String,
+    color: Option<String>,
+    icon: Option<String>,
+    glyph: Option<String>,
 }
 
 #[derive(Deserialize, Default, Clone)]
 struct SideButtons {
-    a: Option<Action>,
-    b: Option<Action>,
+    a: Option<SideButton>,
+    b: Option<SideButton>,
+}
+
+/// A side button: its action alone (`a = { type = "hotkey", keys = "alt+tab" }`),
+/// or a table with the action and how its segment of the strip looks.
+#[derive(Deserialize, Clone)]
+#[serde(untagged)]
+enum SideButton {
+    Bare(Action),
+    Full(SideFace),
+}
+
+#[derive(Deserialize, Clone)]
+struct SideFace {
+    #[serde(default)]
+    label: String,
+    color: Option<String>,
+    icon: Option<String>,
+    glyph: Option<String>,
+    action: Option<Action>,
+}
+
+impl SideButton {
+    fn action(&self) -> Option<&Action> {
+        match self {
+            SideButton::Bare(a) => Some(a),
+            SideButton::Full(f) => f.action.as_ref(),
+        }
+    }
+}
+
+/// The strip's colour where none is given.
+const STRIP_COLOR: &str = "#34495e";
+
+/// A face for a strip segment: what's given, with the label from the action
+/// where there's none.
+fn segment_face(label: &str, color: Option<&String>, icon: Option<&String>, glyph: Option<&String>, what: String) -> Button {
+    Button {
+        key: 0,
+        label: if label.is_empty() { what } else { label.to_string() },
+        color: color.cloned().unwrap_or_else(|| STRIP_COLOR.into()),
+        icon: icon.cloned(),
+        glyph: glyph.cloned(),
+        action: Action::Text { text: String::new() },
+    }
+}
+
+impl N1Config {
+    /// What a strip segment shows: its own picture if the config gives one,
+    /// otherwise the side button's (0, 1) or the knob's (2) under it.
+    fn segment(&self, n: u8) -> Option<Button> {
+        if let Some(s) = self.strip.iter().find(|s| s.segment == n) {
+            return Some(strip_face(s));
+        }
+        match n {
+            0 | 1 => {
+                let side = if n == 0 { self.side.a.as_ref() } else { self.side.b.as_ref() }?;
+                let what = side.action().map(describe).unwrap_or_default();
+                Some(match side {
+                    SideButton::Bare(_) => segment_face("", None, None, None, what),
+                    SideButton::Full(f) => segment_face(&f.label, f.color.as_ref(), f.icon.as_ref(), f.glyph.as_ref(), what),
+                })
+            }
+            2 => {
+                let k = &self.knob;
+                if k.left.is_none() && k.right.is_none() && k.press.is_none() && k.label.is_empty() {
+                    return None;
+                }
+                Some(segment_face(&k.label, k.color.as_ref(), k.icon.as_ref(), k.glyph.as_ref(), describe_knob(k)))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// A short name for what an action does, for a segment with no label of its
+/// own: "Alt+Tab", "Vol +", "Calc", "“hello”".
+fn describe(a: &Action) -> String {
+    match a {
+        Action::Hotkey { keys } => keys
+            .split('+')
+            .map(|k| {
+                let k = k.trim().to_ascii_lowercase();
+                match k.as_str() {
+                    "ctrl" | "control" => "Ctrl".into(),
+                    "win" | "meta" | "super" | "cmd" => "Win".into(),
+                    "volumeup" => "Vol +".into(),
+                    "volumedown" => "Vol −".into(),
+                    "mute" | "volumemute" => "Mute".into(),
+                    "playpause" => "Play/Pause".into(),
+                    "nexttrack" => "Next".into(),
+                    "prevtrack" => "Previous".into(),
+                    "printscreen" | "prtsc" | "print" => "PrtSc".into(),
+                    "esc" | "escape" => "Esc".into(),
+                    _ => capitalised(&k),
+                }
+            })
+            .collect::<Vec<String>>()
+            .join("+"),
+        Action::Run { command } => {
+            let last = command.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().unwrap_or(command);
+            capitalised(Path::new(last).file_stem().and_then(|s| s.to_str()).unwrap_or(last))
+        }
+        Action::Text { text } => {
+            let short: String = text.chars().take(10).collect();
+            format!("“{short}{}”", if text.chars().count() > 10 { "…" } else { "" })
+        }
+    }
+}
+
+/// The knob's: "Volume" for volume down and up, else what its turns do.
+fn describe_knob(k: &Knob) -> String {
+    let hotkey = |a: &Option<Action>| match a {
+        Some(Action::Hotkey { keys }) => Some(keys.trim().to_ascii_lowercase()),
+        _ => None,
+    };
+    if hotkey(&k.left).as_deref() == Some("volumedown") && hotkey(&k.right).as_deref() == Some("volumeup") {
+        return "Volume".into();
+    }
+    match (&k.left, &k.right, &k.press) {
+        (Some(l), Some(r), _) => format!("{} / {}", describe(l), describe(r)),
+        (Some(a), None, _) | (None, Some(a), _) | (None, None, Some(a)) => describe(a),
+        (None, None, None) => String::new(),
+    }
+}
+
+fn capitalised(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
 fn default_brightness() -> u8 {
@@ -604,12 +740,19 @@ fn draw_n1(deck: &n1::N1, cfg: &N1Config, brightness: u8, base: &Path, fonts: &F
         // The deck takes pictures best with a breath between them.
         thread::sleep(Duration::from_millis(10));
     }
-    for s in cfg.strip.iter().filter(|s| s.segment < n1::STRIP_SEGMENTS) {
-        let img = render_face(&strip_face(s), base, fonts, false, n1::STRIP_PX, n1::STRIP_PX);
-        deck.set_strip_image(s.segment, &img)?;
+    for n in 0..n1::STRIP_SEGMENTS {
+        draw_n1_segment(deck, cfg, n, base, fonts, false)?;
         thread::sleep(Duration::from_millis(10));
     }
     deck.flush()
+}
+
+/// A strip segment: lit while its side button or the knob is held down.
+fn draw_n1_segment(deck: &n1::N1, cfg: &N1Config, n: u8, base: &Path, fonts: &Fonts, pressed: bool) -> Result<()> {
+    match cfg.segment(n) {
+        Some(face) => deck.set_strip_image(n, &render_face(&face, base, fonts, pressed, n1::STRIP_PX, n1::STRIP_PX)),
+        None => Ok(()),
+    }
 }
 
 fn act(enigo: &mut Enigo, action: Option<&Action>, what: &str) {
@@ -675,10 +818,25 @@ fn n1_worker(config_path: PathBuf, status: Status, slot: usize) {
                         }
                         Input::KnobLeft => act(&mut enigo, cfg.knob.left.as_ref(), "knob left"),
                         Input::KnobRight => act(&mut enigo, cfg.knob.right.as_ref(), "knob right"),
-                        Input::KnobDown => act(&mut enigo, cfg.knob.press.as_ref(), "knob press"),
-                        Input::ButtonDown(Side::A) => act(&mut enigo, cfg.side.a.as_ref(), "side button A"),
-                        Input::ButtonDown(Side::B) => act(&mut enigo, cfg.side.b.as_ref(), "side button B"),
-                        Input::KnobUp | Input::ButtonUp(_) => {}
+                        Input::KnobDown | Input::ButtonDown(_) => {
+                            let (n, action, what) = match input {
+                                Input::ButtonDown(Side::A) => (0, cfg.side.a.as_ref().and_then(SideButton::action), "side button A"),
+                                Input::ButtonDown(Side::B) => (1, cfg.side.b.as_ref().and_then(SideButton::action), "side button B"),
+                                _ => (2, cfg.knob.press.as_ref(), "knob press"),
+                            };
+                            draw_n1_segment(&deck, &cfg, n, &base_dir, &fonts, true)?;
+                            deck.flush()?;
+                            act(&mut enigo, action, what);
+                        }
+                        Input::KnobUp | Input::ButtonUp(_) => {
+                            let n = match input {
+                                Input::ButtonUp(Side::A) => 0,
+                                Input::ButtonUp(Side::B) => 1,
+                                _ => 2,
+                            };
+                            draw_n1_segment(&deck, &cfg, n, &base_dir, &fonts, false)?;
+                            deck.flush()?;
+                        }
                     }
                 }
                 if alive.elapsed() >= n1::KEEP_ALIVE {
@@ -1065,13 +1223,52 @@ mod tests {
         assert!(!cfg.buttons.is_empty());
         assert_eq!(cfg.n1.buttons.len(), 15);
         assert!(cfg.n1.buttons.iter().all(|b| b.key < n1::KEYS));
-        assert_eq!(cfg.n1.strip.len(), 3);
         assert!(cfg.n1.knob.left.is_some() && cfg.n1.knob.right.is_some() && cfg.n1.knob.press.is_some());
         assert!(cfg.n1.side.a.is_some() && cfg.n1.side.b.is_some());
+        // The strip shows the side buttons' and the knob's own labels.
+        let labels: Vec<String> = (0..3).map(|n| cfg.n1.segment(n).unwrap().label).collect();
+        assert_eq!(labels, ["Switch", "Desktop", "Volume"]);
         // The media keys it names are ones DeckHand knows.
         for k in ["volumeup", "volumedown", "mute", "playpause", "nexttrack", "prevtrack"] {
             parse_key(k).unwrap();
         }
+    }
+
+    /// The strip shows what the side buttons and the knob do: from their own
+    /// labels, or worked out from their actions; a [[n1.strip]] entry wins.
+    #[test]
+    fn strip_segments_show_what_the_side_buttons_do() {
+        let cfg: Config = toml::from_str(
+            r##"
+            [n1.side]
+            a = { type = "hotkey", keys = "alt+tab" }
+            [n1.side.b]
+            label = "Desk"
+            color = "#112233"
+            glyph = "E7F4"
+            action = { type = "run", command = "C:\\Tools\\calc.exe" }
+            [n1.knob]
+            left = { type = "hotkey", keys = "ctrl+-" }
+            right = { type = "hotkey", keys = "ctrl+=" }
+            "##,
+        )
+        .unwrap();
+        let n1 = &cfg.n1;
+        let a = n1.segment(0).unwrap();
+        assert_eq!((a.label.as_str(), a.color.as_str()), ("Alt+Tab", STRIP_COLOR));
+        let b = n1.segment(1).unwrap();
+        assert_eq!((b.label.as_str(), b.color.as_str(), b.glyph.as_deref()), ("Desk", "#112233", Some("E7F4")));
+        assert!(matches!(n1.side.b.as_ref().unwrap().action(), Some(Action::Run { .. })));
+        assert_eq!(n1.segment(2).unwrap().label, "Ctrl+- / Ctrl+=");
+        // Run's label is the program's name; volume on the knob is "Volume".
+        assert_eq!(describe(&Action::Run { command: r"C:\Tools\calc.exe".into() }), "Calc");
+        let vol: Config = toml::from_str("[n1.knob]\nleft = { type = \"hotkey\", keys = \"volumedown\" }\nright = { type = \"hotkey\", keys = \"volumeup\" }\n").unwrap();
+        assert_eq!(vol.n1.segment(2).unwrap().label, "Volume");
+        // Nothing on a side button: nothing drawn over it.
+        assert!(vol.n1.segment(0).is_none());
+        // A strip entry of its own wins.
+        let own: Config = toml::from_str("[n1.side]\na = { type = \"hotkey\", keys = \"alt+tab\" }\n[[n1.strip]]\nsegment = 0\nlabel = \"Mine\"\n").unwrap();
+        assert_eq!(own.n1.segment(0).unwrap().label, "Mine");
     }
 
     /// A config with no N1 part still reads (the N1 then has nothing on it).

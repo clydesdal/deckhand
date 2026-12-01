@@ -85,20 +85,26 @@ label = "Play/Pause"
 glyph = "E768"
 action = { type = "hotkey", keys = "playpause" }
 
-[[n1.strip]]                    # a picture on the strip, 0 left .. 2 right
-segment = 2
-label = "Volume"
-glyph = "E767"
-
 [n1.knob]                       # left/right run once per click turned
+label = "Volume"                # shown on the strip over the knob
+glyph = "E767"
 left = { type = "hotkey", keys = "volumedown" }
 right = { type = "hotkey", keys = "volumeup" }
 press = { type = "hotkey", keys = "mute" }
 
-[n1.side]                       # the two side buttons
-a = { type = "hotkey", keys = "alt+tab" }
-b = { type = "hotkey", keys = "win+d" }
+[n1.side.a]                     # the side buttons: a, then b
+label = "Switch"                # shown on the strip over the button
+glyph = "E8AB"
+action = { type = "hotkey", keys = "alt+tab" }
+
+[n1.side.b]
+action = { type = "hotkey", keys = "win+d" }   # no label: the strip says "Win+D"
 ```
+
+The strip above the keys shows what the side buttons and the knob do, one
+segment over each, and lights up while its button or the knob is held down.
+A side button can also be just its action (`a = { type = "hotkey", keys = "alt+tab" }`),
+and `[[n1.strip]]` with `segment = 0..2` gives a segment a picture of its own.
 
 Out of the box the N1 runs as a number pad with its own pictures. DeckHand
 switches it into PC mode and keeps talking to it every two seconds, as it needs;

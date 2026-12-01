@@ -123,41 +123,37 @@ action = { type = "run", command = "%USERPROFILE%\\Pictures\\Screenshots" }
 #   12 13 14
 #
 # Its keys take the same settings as the Stream Deck's, under [[n1.button]].
-# The strip above the keys has three segments (0 left .. 2 right), over the
-# two side buttons and the knob: [[n1.strip]] gives each a picture.
+# The strip above the keys shows what the two side buttons and the knob do,
+# one segment over each: their label, glyph and colour are given with them
+# (with no label, the segment names the action, e.g. "Alt+Tab").
 # [n1.knob] left/right run once per click turned; press when pushed in.
-# [n1.side] a/b are the two side buttons.
+# [n1.side.a] / [n1.side.b] are the two side buttons; the short form
+#   a = { type = "hotkey", keys = "alt+tab" } works too.
+# [[n1.strip]] with segment = 0..2 gives a segment a picture of its own.
 # Media keys: volumeup, volumedown, mute, playpause, nexttrack, prevtrack, stop.
 
 [n1]
 brightness = 70
 
 [n1.knob]
+label = "Volume"
+color = "#16a085"
+glyph = "E767"
 left = { type = "hotkey", keys = "volumedown" }
 right = { type = "hotkey", keys = "volumeup" }
 press = { type = "hotkey", keys = "mute" }
 
-[n1.side]
-a = { type = "hotkey", keys = "alt+tab" }
-b = { type = "hotkey", keys = "win+d" }
-
-[[n1.strip]]
-segment = 0
+[n1.side.a]
 label = "Switch"
 color = "#34495e"
 glyph = "E8AB"
+action = { type = "hotkey", keys = "alt+tab" }
 
-[[n1.strip]]
-segment = 1
+[n1.side.b]
 label = "Desktop"
 color = "#34495e"
 glyph = "E7F4"
-
-[[n1.strip]]
-segment = 2
-label = "Volume"
-color = "#16a085"
-glyph = "E767"
+action = { type = "hotkey", keys = "win+d" }
 
 # ---- row 1: media ----
 [[n1.button]]
