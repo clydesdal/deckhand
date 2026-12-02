@@ -1,5 +1,7 @@
 //! Mirabox N1 (sold as the ActionRing stream dock): 15 LCD keys in five rows
-//! of three, a knob that turns and presses, and two side buttons.
+//! of three, a knob that turns and presses, and two side buttons. Also the
+//! Soomfon 15-key controller: the same panel turned on its side, so three rows
+//! of five with the strip down the right-hand side (see [`Model`]).
 //!
 //! It speaks Mirabox's "CRT" protocol over its vendor HID interface (usage
 //! page 0xFFA0): 1024-byte output reports, each command starting `CRT\0\0`.
@@ -13,8 +15,68 @@ use anyhow::{Context, Result, anyhow, bail};
 use hidapi::{HidApi, HidDevice};
 use image::{DynamicImage, codecs::jpeg::JpegEncoder};
 
-/// USB ids of N1-family decks: the ActionRing one, and Mirabox's and Ajazz's.
-const IDS: &[(u16, u16)] = &[(0x5548, 0x1002), (0x6603, 0x1000), (0x0300, 0x3007)];
+/// Which deck of the family: they speak alike but sit differently.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Model {
+    /// Upright: five rows of three keys, the strip along the top.
+    N1,
+    /// Soomfon's: the N1's panel turned a quarter left, so three rows of five
+    /// keys and the strip down the right. Its pictures are turned to match.
+    Soomfon,
+}
+
+impl Model {
+    /// USB ids: the ActionRing N1, Mirabox's and Ajazz's; the Soomfon.
+    fn ids(self) -> &'static [(u16, u16)] {
+        match self {
+            Model::N1 => &[(0x5548, 0x1002), (0x6603, 0x1000), (0x0300, 0x3007)],
+            Model::Soomfon => &[(0x1500, 0x3003)],
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Model::N1 => "N1",
+            Model::Soomfon => "Soomfon",
+        }
+    }
+
+    /// A key's picture size as it is seen (wide, tall), the deck sitting
+    /// the way it is meant to.
+    pub fn key_size(self) -> (u32, u32) {
+        match self {
+            Model::N1 => (KEY_W, KEY_H),
+            Model::Soomfon => (KEY_H, KEY_W),
+        }
+    }
+
+    /// Where key `key` (counted left to right, top to bottom as the deck is
+    /// seen) is on the panel, which counts its own way (0-based).
+    fn panel_slot(self, key: u8) -> u8 {
+        match self {
+            Model::N1 => key,
+            // Seen row r, column c sits at panel row 4 - c, column r.
+            Model::Soomfon => (4 - key % 5) * 3 + key / 5,
+        }
+    }
+
+    /// The key at panel slot `slot`: the other way round from [`Model::panel_slot`].
+    fn key_at(self, slot: u8) -> u8 {
+        match self {
+            Model::N1 => slot,
+            Model::Soomfon => (slot % 3) * 5 + (4 - slot / 3),
+        }
+    }
+
+    /// A picture turned the way the panel sits.
+    fn to_panel(self, img: &DynamicImage) -> DynamicImage {
+        match self {
+            Model::N1 => img.clone(),
+            Model::Soomfon => img.rotate270(),
+        }
+    }
+}
+
 const USAGE_PAGE: u16 = 0xFFA0;
 /// One output report: the report id (0) and 1024 bytes.
 const REPORT: usize = 1025;
@@ -50,17 +112,18 @@ pub enum Side {
 
 pub struct N1 {
     dev: HidDevice,
+    model: Model,
 }
 
 impl N1 {
-    /// The first N1 plugged in, switched into PC mode and blanked.
-    pub fn connect(api: &HidApi, brightness: u8) -> Result<N1> {
+    /// The first deck of this model plugged in, switched into PC mode and blanked.
+    pub fn connect(api: &HidApi, model: Model, brightness: u8) -> Result<N1> {
         let info = api
             .device_list()
-            .find(|d| d.usage_page() == USAGE_PAGE && IDS.contains(&(d.vendor_id(), d.product_id())))
-            .ok_or_else(|| anyhow!("no N1 found"))?;
-        let dev = info.open_device(api).context("opening the N1")?;
-        let deck = N1 { dev };
+            .find(|d| d.usage_page() == USAGE_PAGE && model.ids().contains(&(d.vendor_id(), d.product_id())))
+            .ok_or_else(|| anyhow!("no {} found", model.name()))?;
+        let dev = info.open_device(api).with_context(|| format!("opening the {}", model.name()))?;
+        let deck = N1 { dev, model };
         deck.command(b"DIS", &[])?;
         deck.set_brightness(brightness)?;
         // Into PC mode after waking it: the deck takes images and reports keys.
@@ -74,7 +137,7 @@ impl N1 {
         let mut buf = [0u8; REPORT];
         let n = payload.len().min(REPORT);
         buf[..n].copy_from_slice(&payload[..n]);
-        self.dev.write(&buf).context("writing to the N1")?;
+        self.dev.write(&buf).with_context(|| format!("writing to the {}", self.model.name()))?;
         Ok(())
     }
 
@@ -98,22 +161,25 @@ impl N1 {
     }
 
     /// Puts a picture on a key (0..15); it shows after [`N1::flush`]. The
-    /// picture is fitted to the key's 108×104 screen.
+    /// picture is fitted to the key's screen ([`Model::key_size`]).
     pub fn set_key_image(&self, key: u8, img: &DynamicImage) -> Result<()> {
         if key >= KEYS {
-            bail!("the N1 has no key {key}");
+            bail!("the {} has no key {key}", self.model.name());
         }
-        self.send_picture(key + 1, &encode(img, KEY_W, KEY_H)?)
+        let img = self.model.to_panel(img);
+        self.send_picture(self.model.panel_slot(key) + 1, &encode(&img, KEY_W, KEY_H)?)
     }
 
-    /// Puts a picture on one of the three segments of the screen strip above
-    /// the keys (0 left .. 2 right); it shows after [`N1::flush`]. The strip
-    /// takes pictures as keys 16 to 18 do, each fitted to 80×80.
+    /// Puts a picture on one of the three segments of the screen strip
+    /// (the N1's above the keys, 0 left .. 2 right; the Soomfon's beside them,
+    /// 0 top .. 2 bottom); it shows after [`N1::flush`]. The strip takes
+    /// pictures as keys 16 to 18 do, each fitted to 80×80.
     pub fn set_strip_image(&self, segment: u8, img: &DynamicImage) -> Result<()> {
         if segment >= STRIP_SEGMENTS {
-            bail!("the N1's strip has no segment {segment}");
+            bail!("the {}'s strip has no segment {segment}", self.model.name());
         }
-        self.send_picture(KEYS + 1 + segment, &encode(img, STRIP_PX, STRIP_PX)?)
+        let img = self.model.to_panel(img);
+        self.send_picture(KEYS + 1 + segment, &encode(&img, STRIP_PX, STRIP_PX)?)
     }
 
     /// `BAT` with the picture's length and the deck's number for where it
@@ -142,8 +208,15 @@ impl N1 {
     /// Waits up to `timeout` for the deck to report something.
     pub fn read(&self, timeout: Duration) -> Result<Option<Input>> {
         let mut buf = [0u8; 512];
-        let n = self.dev.read_timeout(&mut buf, timeout.as_millis() as i32).context("reading the N1")?;
-        Ok(if n == 0 { None } else { decode(&buf[..n]) })
+        let n = self
+            .dev
+            .read_timeout(&mut buf, timeout.as_millis() as i32)
+            .with_context(|| format!("reading the {}", self.model.name()))?;
+        Ok(if n == 0 { None } else { decode(&buf[..n]) }.map(|i| match i {
+            Input::KeyDown(slot) => Input::KeyDown(self.model.key_at(slot)),
+            Input::KeyUp(slot) => Input::KeyUp(self.model.key_at(slot)),
+            other => other,
+        }))
     }
 }
 
@@ -157,6 +230,7 @@ fn encode(img: &DynamicImage, w: u32, h: u32) -> Result<Vec<u8>> {
 
 /// One input report: `ACK\0\0OK\0\0`, then what (byte 9) and its state
 /// (byte 10: 1 down, 0 up). Anything else (the hello on switching mode) is None.
+/// Keys come out as panel slots; [`N1::read`] turns them into keys.
 pub fn decode(r: &[u8]) -> Option<Input> {
     if r.len() < 11 || &r[..3] != b"ACK" {
         return None;
@@ -202,6 +276,24 @@ mod tests {
         assert_eq!(decode(&report(0xAA, 0xFF)), None);
         assert_eq!(decode(&report(0x23, 2)), None);
         assert_eq!(decode(b"NAK\0\0\0\0\0\0\x01\x01"), None);
+    }
+
+    /// The Soomfon's panel counts down its side: seen from the front its top
+    /// row is slots 13, 10, 7, 4, 1 (1-based), as checked on the deck.
+    #[test]
+    fn soomfon_keys_map_to_panel_slots_and_back() {
+        let seen: Vec<u8> = (0..KEYS).map(|k| Model::Soomfon.panel_slot(k) + 1).collect();
+        assert_eq!(seen, [13, 10, 7, 4, 1, 14, 11, 8, 5, 2, 15, 12, 9, 6, 3]);
+        for m in [Model::N1, Model::Soomfon] {
+            for k in 0..KEYS {
+                assert_eq!(m.key_at(m.panel_slot(k)), k);
+            }
+        }
+        assert_eq!(Model::N1.panel_slot(7), 7);
+        // Its keys are drawn tall and turned onto the panel's wide screens.
+        let (w, h) = Model::Soomfon.key_size();
+        let turned = Model::Soomfon.to_panel(&DynamicImage::new_rgb8(w, h));
+        assert_eq!((turned.width(), turned.height()), (KEY_W, KEY_H));
     }
 
     #[test]

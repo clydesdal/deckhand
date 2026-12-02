@@ -2,9 +2,10 @@
 
 ![icon](assets/icon.png)
 
-A small Rust system-tray app that drives an Elgato Stream Deck (15-key) and a
-Mirabox N1 (sold as the ActionRing stream dock) **without their makers' software**.
-Both can be plugged in at once, each with its own layout. Keys are set up in a plain `config.toml`. Each key gets a
+A small Rust system-tray app that drives an Elgato Stream Deck (15-key), a
+Mirabox N1 (sold as the ActionRing stream dock) and a Soomfon 15-key controller
+**without their makers' software**. All three can be plugged in at once, each
+with its own layout. Keys are set up in a plain `config.toml`. Each key gets a
 label, a colour, an icon and an action: a hotkey, typed text, or a program to launch.
 
 The default layout covers cut/copy/paste, undo/redo and screen capture (snip,
@@ -16,6 +17,7 @@ full screen, window, record).
 
 - Icons from your own PNG/JPG files, or from the built-in Windows *Segoe Fluent Icons* font
 - Edit `config.toml` while it runs and the deck redraws instantly
+- A clock, the date and the local weather on the N1's or the Soomfon's screen strip
 - System tray menu: edit config, open icons folder, reload, view log,
   pause, **Start with Windows**, quit
 - Reconnects automatically if the deck is unplugged
@@ -110,6 +112,62 @@ Out of the box the N1 runs as a number pad with its own pictures. DeckHand
 switches it into PC mode and keeps talking to it every two seconds, as it needs;
 when DeckHand quits or pauses, the deck goes back to its own mode by itself.
 Close the maker's Stream Dock / VSD Craft app first, as with Elgato's.
+
+## Soomfon 15-key controller
+
+The Soomfon is the N1's panel turned on its side: 15 keys in three rows of five,
+numbered like the Stream Deck's, with a strip of screen down the right-hand side
+in three segments (0 top, 1 middle, 2 bottom). It has no knob or side buttons,
+and the strip only shows pictures: tapping it does nothing. Its part of
+`config.toml` is under `[soomfon]`:
+
+```
+ 0  1  2  3  4
+ 5  6  7  8  9
+10 11 12 13 14
+```
+
+```toml
+[soomfon]
+brightness = 70                 # optional; the Stream Deck's otherwise
+
+[[soomfon.button]]              # same settings as a Stream Deck key
+key = 0
+label = "Cut"
+glyph = "E8C6"
+action = { type = "hotkey", keys = "ctrl+x" }
+
+[[soomfon.strip]]               # a segment of the strip
+segment = 0
+show = "clock"
+```
+
+DeckHand turns the pictures and renumbers the keys to suit the way it sits, and
+keeps it in PC mode the same way as the N1.
+
+## Clock, date and weather on the strip
+
+A `[[soomfon.strip]]` or `[[n1.strip]]` segment with `show` set keeps itself up
+to date:
+
+- `show = "clock"`: the time, with AM/PM under it. `format = "%H:%M"` gives a
+  24-hour clock (any [strftime](https://docs.rs/chrono/latest/chrono/format/strftime/) format works).
+- `show = "date"`: the day of the month, with the weekday and month under it.
+- `show = "weather"`: the temperature and the conditions, in a colour to match.
+
+The weather comes from [Open-Meteo](https://open-meteo.com/) (free, no key)
+every 15 minutes, for the place under `[weather]`:
+
+```toml
+[weather]
+place = "Wendell, ID"           # "Town, ST" or "Town, Country"
+# latitude = 42.78              # or the position itself
+# longitude = -114.70
+# celsius = true                # °F otherwise
+```
+
+The log says which place it found. Change `[weather]` and the weather is
+fetched again straight away.
 
 ## Icon
 

@@ -1,5 +1,5 @@
-//! DeckHand – drives an Elgato Stream Deck, and a Mirabox N1 (ActionRing),
-//! without their makers' software.
+//! DeckHand – drives an Elgato Stream Deck, a Mirabox N1 (ActionRing) and a
+//! Soomfon 15-key controller, without their makers' software.
 //!
 //! Lives in the system tray. Reads `config.toml`, draws an icon on each key,
 //! and fires keyboard shortcuts / commands when keys are pressed (and, on the
@@ -10,6 +10,7 @@
 // Release builds are a GUI app (no console window). Debug builds keep the console.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod live;
 mod n1;
 
 use std::{
@@ -51,8 +52,8 @@ static PAUSED: AtomicBool = AtomicBool::new(false);
 static PAUSED_ACK: OnceLock<usize> = OnceLock::new();
 /// How many deck threads have let go of their deck while paused.
 static PAUSED_WORKERS: AtomicU8 = AtomicU8::new(0);
-/// The deck threads: the Stream Deck's and the N1's.
-const WORKERS: u8 = 2;
+/// The deck threads: the Stream Deck's, the N1's and the Soomfon's.
+const WORKERS: u8 = 3;
 
 // Names other programs use to control a running instance (see CONTROL.md).
 const MUTEX_NAME: &str = r"Local\DeckHand.SingleInstance";
@@ -89,6 +90,12 @@ struct Config {
     /// The N1's keys, strip, knob and side buttons.
     #[serde(default)]
     n1: N1Config,
+    /// The Soomfon's keys and strip (it has no knob or side buttons).
+    #[serde(default)]
+    soomfon: N1Config,
+    /// Where the weather on a strip segment is for.
+    #[serde(default)]
+    weather: live::WeatherConfig,
 }
 
 #[derive(Deserialize, Default, Clone)]
@@ -120,6 +127,10 @@ struct StripSegment {
     color: String,
     icon: Option<String>,
     glyph: Option<String>,
+    /// "clock", "date" or "weather": the segment shows that, kept up to date.
+    show: Option<String>,
+    /// strftime for the clock's or the date's big line, e.g. "%H:%M".
+    format: Option<String>,
 }
 
 /// The knob, and how its segment of the strip (the right one) looks.
@@ -727,16 +738,17 @@ fn strip_face(s: &StripSegment) -> Button {
     }
 }
 
-fn draw_n1_key(deck: &n1::N1, b: &Button, base: &Path, fonts: &Fonts, pressed: bool) -> Result<()> {
-    deck.set_key_image(b.key, &render_face(b, base, fonts, pressed, n1::KEY_W, n1::KEY_H))
+fn draw_n1_key(deck: &n1::N1, model: n1::Model, b: &Button, base: &Path, fonts: &Fonts, pressed: bool) -> Result<()> {
+    let (w, h) = model.key_size();
+    deck.set_key_image(b.key, &render_face(b, base, fonts, pressed, w, h))
 }
 
 /// Every key and strip segment of the N1 drawn afresh.
-fn draw_n1(deck: &n1::N1, cfg: &N1Config, brightness: u8, base: &Path, fonts: &Fonts) -> Result<()> {
+fn draw_n1(deck: &n1::N1, model: n1::Model, cfg: &N1Config, brightness: u8, base: &Path, fonts: &Fonts) -> Result<()> {
     deck.set_brightness(brightness)?;
     deck.clear_all()?;
     for b in cfg.buttons.iter().filter(|b| b.key < n1::KEYS) {
-        draw_n1_key(deck, b, base, fonts, false)?;
+        draw_n1_key(deck, model, b, base, fonts, false)?;
         // The deck takes pictures best with a breath between them.
         thread::sleep(Duration::from_millis(10));
     }
@@ -747,32 +759,68 @@ fn draw_n1(deck: &n1::N1, cfg: &N1Config, brightness: u8, base: &Path, fonts: &F
     deck.flush()
 }
 
+/// A live segment (clock, date, weather): a big line over a small one.
+fn render_live(s: &StripSegment, fonts: &Fonts, w: u32, h: u32) -> Option<DynamicImage> {
+    let (big, small, color) = live::face(s.show.as_deref()?, s.format.as_deref(), &s.color)?;
+    let mut img = RgbaImage::from_pixel(w, h, parse_color(&color));
+    let white = Rgba([255, 255, 255, 255]);
+    let fit = |text: &str, mut size: f32| {
+        while text_size(PxScale::from(size), &fonts.text, text).0 as i32 > w as i32 - 6 && size > 8.0 {
+            size -= 1.0;
+        }
+        PxScale::from(size)
+    };
+    let k = w.min(h) as f32 / 80.0;
+    let (bs, ss) = (fit(&big, 30.0 * k), fit(&small, 15.0 * k));
+    let ((bw, bh), (sw, sh)) = (text_size(bs, &fonts.text, &big), text_size(ss, &fonts.text, &small));
+    let gap = (6.0 * k) as i32;
+    let top = (h as i32 - bh as i32 - gap - sh as i32) / 2;
+    draw_text_mut(&mut img, white, (w as i32 - bw as i32) / 2, top, bs, &fonts.text, &big);
+    draw_text_mut(&mut img, white, (w as i32 - sw as i32) / 2, top + bh as i32 + gap, ss, &fonts.text, &small);
+    Some(DynamicImage::ImageRgba8(img))
+}
+
+/// The strip segments that show something live.
+fn live_segments(cfg: &N1Config) -> Vec<u8> {
+    cfg.strip.iter().filter(|s| s.show.is_some() && s.segment < n1::STRIP_SEGMENTS).map(|s| s.segment).collect()
+}
+
 /// A strip segment: lit while its side button or the knob is held down.
 fn draw_n1_segment(deck: &n1::N1, cfg: &N1Config, n: u8, base: &Path, fonts: &Fonts, pressed: bool) -> Result<()> {
+    if let Some(img) = cfg.strip.iter().find(|s| s.segment == n).and_then(|s| render_live(s, fonts, n1::STRIP_PX, n1::STRIP_PX)) {
+        return deck.set_strip_image(n, &img);
+    }
     match cfg.segment(n) {
         Some(face) => deck.set_strip_image(n, &render_face(&face, base, fonts, pressed, n1::STRIP_PX, n1::STRIP_PX)),
         None => Ok(()),
     }
 }
 
-fn act(enigo: &mut Enigo, action: Option<&Action>, what: &str) {
+fn act(enigo: &mut Enigo, model: n1::Model, action: Option<&Action>, what: &str) {
     if let Some(a) = action {
-        log(format!("N1 {what}"));
+        let name = model.name();
+        log(format!("{name} {what}"));
         if let Err(e) = run_action(enigo, a) {
-            log(format!("N1 {what}: action failed: {e}"));
+            log(format!("{name} {what}: action failed: {e}"));
         }
     }
 }
 
-/// Runs forever (until QUIT): connects to an N1 when there is one, keeps it
-/// in PC mode with its keep-alive, serves its keys, knob and side buttons.
-fn n1_worker(config_path: PathBuf, status: Status, slot: usize) {
-    use n1::{Input, Side};
+/// Runs forever (until QUIT): connects to a deck of this model when there is
+/// one, keeps it in PC mode with its keep-alive, serves its keys, knob and
+/// side buttons from its part of the config ([n1] or [soomfon]).
+fn n1_worker(model: n1::Model, config_path: PathBuf, status: Status, slot: usize) {
+    use n1::{Input, Model, Side};
+    let name = model.name();
+    let part = move |c: Config| match model {
+        Model::N1 => c.n1,
+        Model::Soomfon => c.soomfon,
+    };
     let set_status = |s: String| set_status_line(&status, slot, s);
     let base_dir = config_path.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
     let Ok(fonts) = Fonts::load() else { return };
     let Ok(mut enigo) = Enigo::new(&Settings::default()) else { return };
-    let load = || load_config(&config_path).map(|c| (c.n1.brightness.unwrap_or(c.brightness), c.n1));
+    let load = || load_config(&config_path).map(|c| (c.brightness, part(c))).map(|(b, p)| (p.brightness.unwrap_or(b), p));
     let (mut brightness, mut cfg) = load().unwrap_or_else(|_| (default_brightness(), N1Config::default()));
     let mut last_mtime = mtime(&config_path);
 
@@ -784,7 +832,7 @@ fn n1_worker(config_path: PathBuf, status: Status, slot: usize) {
         }
         let connected = hidapi::HidApi::new()
             .map_err(anyhow::Error::from)
-            .and_then(|api| n1::N1::connect(&api, brightness));
+            .and_then(|api| n1::N1::connect(&api, model, brightness));
         let deck = match connected {
             Ok(d) => d,
             Err(_) => {
@@ -794,30 +842,34 @@ fn n1_worker(config_path: PathBuf, status: Status, slot: usize) {
                 continue;
             }
         };
-        set_status("Connected: Mirabox N1 (15 keys, knob)".into());
+        set_status(match model {
+            Model::N1 => "Connected: Mirabox N1 (15 keys, knob)".into(),
+            Model::Soomfon => "Connected: Soomfon (15 keys)".into(),
+        });
 
         let result = (|| -> Result<()> {
-            draw_n1(&deck, &cfg, brightness, &base_dir, &fonts)?;
+            draw_n1(&deck, model, &cfg, brightness, &base_dir, &fonts)?;
             let mut keys = by_key(&cfg.buttons);
             let mut alive = Instant::now();
+            let mut drawn_at = live::stamp();
             while !QUIT.load(Ordering::Relaxed) && !PAUSED.load(Ordering::Relaxed) {
                 if let Some(input) = deck.read(Duration::from_millis(200))? {
                     match input {
                         Input::KeyDown(k) => {
                             if let Some(b) = keys.get(&k) {
-                                draw_n1_key(&deck, b, &base_dir, &fonts, true)?;
+                                draw_n1_key(&deck, model, b, &base_dir, &fonts, true)?;
                                 deck.flush()?;
-                                act(&mut enigo, Some(&b.action), &format!("key {k}: {}", b.label));
+                                act(&mut enigo, model, Some(&b.action), &format!("key {k}: {}", b.label));
                             }
                         }
                         Input::KeyUp(k) => {
                             if let Some(b) = keys.get(&k) {
-                                draw_n1_key(&deck, b, &base_dir, &fonts, false)?;
+                                draw_n1_key(&deck, model, b, &base_dir, &fonts, false)?;
                                 deck.flush()?;
                             }
                         }
-                        Input::KnobLeft => act(&mut enigo, cfg.knob.left.as_ref(), "knob left"),
-                        Input::KnobRight => act(&mut enigo, cfg.knob.right.as_ref(), "knob right"),
+                        Input::KnobLeft => act(&mut enigo, model, cfg.knob.left.as_ref(), "knob left"),
+                        Input::KnobRight => act(&mut enigo, model, cfg.knob.right.as_ref(), "knob right"),
                         Input::KnobDown | Input::ButtonDown(_) => {
                             let (n, action, what) = match input {
                                 Input::ButtonDown(Side::A) => (0, cfg.side.a.as_ref().and_then(SideButton::action), "side button A"),
@@ -826,7 +878,7 @@ fn n1_worker(config_path: PathBuf, status: Status, slot: usize) {
                             };
                             draw_n1_segment(&deck, &cfg, n, &base_dir, &fonts, true)?;
                             deck.flush()?;
-                            act(&mut enigo, action, what);
+                            act(&mut enigo, model, action, what);
                         }
                         Input::KnobUp | Input::ButtonUp(_) => {
                             let n = match input {
@@ -837,6 +889,18 @@ fn n1_worker(config_path: PathBuf, status: Status, slot: usize) {
                             draw_n1_segment(&deck, &cfg, n, &base_dir, &fonts, false)?;
                             deck.flush()?;
                         }
+                    }
+                }
+                // the clock ticked over, or new weather came in
+                let now = live::stamp();
+                if now != drawn_at {
+                    drawn_at = now;
+                    let live = live_segments(&cfg);
+                    for &n in &live {
+                        draw_n1_segment(&deck, &cfg, n, &base_dir, &fonts, false)?;
+                    }
+                    if !live.is_empty() {
+                        deck.flush()?;
                     }
                 }
                 if alive.elapsed() >= n1::KEEP_ALIVE {
@@ -852,10 +916,10 @@ fn n1_worker(config_path: PathBuf, status: Status, slot: usize) {
                         Ok((b, c)) => {
                             (brightness, cfg) = (b, c);
                             keys = by_key(&cfg.buttons);
-                            draw_n1(&deck, &cfg, brightness, &base_dir, &fonts)?;
-                            log("N1: config reloaded");
+                            draw_n1(&deck, model, &cfg, brightness, &base_dir, &fonts)?;
+                            log(format!("{name}: config reloaded"));
                         }
-                        Err(e) => log(format!("N1: config error (keeping old layout): {e:#}")),
+                        Err(e) => log(format!("{name}: config error (keeping old layout): {e:#}")),
                     }
                 }
             }
@@ -864,7 +928,7 @@ fn n1_worker(config_path: PathBuf, status: Status, slot: usize) {
             Ok(())
         })();
         if let Err(e) = result {
-            set_status(format!("N1 disconnected ({e}) – retrying…"));
+            set_status(format!("{name} disconnected ({e}) – retrying…"));
             thread::sleep(Duration::from_secs(1));
         }
     }
@@ -1076,7 +1140,7 @@ fn run() -> Result<()> {
     let _ = PAUSED_ACK.set(create_event(EV_PAUSED, true));
 
     // ---- deck thread ----
-    let status: Status = Arc::new(Mutex::new(vec![String::from("Starting…"), String::new()]));
+    let status: Status = Arc::new(Mutex::new(vec![String::from("Starting…"), String::new(), String::new()]));
     let workers = [
         {
             let (p, s) = (config_path.clone(), status.clone());
@@ -1084,9 +1148,17 @@ fn run() -> Result<()> {
         },
         {
             let (p, s) = (config_path.clone(), status.clone());
-            thread::spawn(move || n1_worker(p, s, 1))
+            thread::spawn(move || n1_worker(n1::Model::N1, p, s, 1))
+        },
+        {
+            let (p, s) = (config_path.clone(), status.clone());
+            thread::spawn(move || n1_worker(n1::Model::Soomfon, p, s, 2))
         },
     ];
+    {
+        let p = config_path.clone();
+        thread::spawn(move || live::weather_worker(|| load_config(&p).ok().map(|c| c.weather)));
+    }
 
     // ---- tray menu ----
     let title = MenuItem::new(APP_NAME, false, None);
@@ -1269,6 +1341,15 @@ mod tests {
         // A strip entry of its own wins.
         let own: Config = toml::from_str("[n1.side]\na = { type = \"hotkey\", keys = \"alt+tab\" }\n[[n1.strip]]\nsegment = 0\nlabel = \"Mine\"\n").unwrap();
         assert_eq!(own.n1.segment(0).unwrap().label, "Mine");
+    }
+
+    /// The shipped config has a full Soomfon layout too.
+    #[test]
+    fn the_default_config_has_a_soomfon_part() {
+        let cfg: Config = toml::from_str(DEFAULT_CONFIG).unwrap();
+        let mut keys: Vec<u8> = cfg.soomfon.buttons.iter().map(|b| b.key).collect();
+        keys.sort();
+        assert_eq!(keys, (0..n1::KEYS).collect::<Vec<u8>>());
     }
 
     /// A config with no N1 part still reads (the N1 then has nothing on it).

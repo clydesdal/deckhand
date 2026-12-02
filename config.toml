@@ -19,6 +19,12 @@
 
 brightness = 70
 
+# Where the weather shown on a strip segment (show = "weather") is for:
+# place = "Town, ST" (or "Town, Country"), or latitude/longitude instead.
+# celsius = true for °C; °F otherwise. It comes from Open-Meteo every 15 min.
+[weather]
+place = "Wendell, ID"   # 83355
+
 # ---- row 1: clipboard ----
 [[button]]
 key = 0
@@ -264,3 +270,140 @@ label = "Lock"
 color = "#c0392b"
 glyph = "E72E"
 action = { type = "hotkey", keys = "win+l" }
+
+# ======================================================================
+# Soomfon 15-key controller: 15 keys in three rows of five, numbered 0-14
+# like the Stream Deck's, with the screen strip down the right-hand side:
+#
+#    0  1  2  3  4
+#    5  6  7  8  9
+#   10 11 12 13 14
+#
+# Its keys take the same settings, under [[soomfon.button]];
+# [[soomfon.strip]] with segment = 0..2 (top to bottom) puts a picture on
+# the strip. Its keys' layout is the Stream Deck's, plus Select All and Save.
+
+[soomfon]
+brightness = 70
+
+# The strip down the right: the time, the date and the weather.
+# show = "clock" | "date" | "weather"; format = "%H:%M" for a 24-hour clock.
+[[soomfon.strip]]
+segment = 0
+show = "clock"
+color = "#1c2833"
+
+[[soomfon.strip]]
+segment = 1
+show = "date"
+color = "#1c2833"
+
+[[soomfon.strip]]
+segment = 2
+show = "weather"
+color = "#1c2833"
+
+[[soomfon.button]]
+key = 0
+label = "Cut"
+color = "#c0392b"
+glyph = "E8C6"
+action = { type = "hotkey", keys = "ctrl+x" }
+
+[[soomfon.button]]
+key = 1
+label = "Copy"
+color = "#2980b9"
+glyph = "E8C8"
+action = { type = "hotkey", keys = "ctrl+c" }
+
+[[soomfon.button]]
+key = 2
+label = "Paste"
+color = "#27ae60"
+glyph = "E77F"
+action = { type = "hotkey", keys = "ctrl+v" }
+
+[[soomfon.button]]
+key = 3
+label = "Plain Paste"
+color = "#16a085"
+glyph = "E77F"
+action = { type = "hotkey", keys = "ctrl+shift+v" }
+
+[[soomfon.button]]
+key = 4
+label = "Clipboard"
+color = "#8e44ad"
+glyph = "F0E3"
+action = { type = "hotkey", keys = "win+v" }
+
+[[soomfon.button]]
+key = 5
+label = "Undo"
+color = "#7f8c8d"
+glyph = "E7A7"
+action = { type = "hotkey", keys = "ctrl+z" }
+
+[[soomfon.button]]
+key = 6
+label = "Redo"
+color = "#7f8c8d"
+glyph = "E7A6"
+action = { type = "hotkey", keys = "ctrl+y" }
+
+[[soomfon.button]]
+key = 7
+label = "Select All"
+color = "#34495e"
+glyph = "E8B3"
+action = { type = "hotkey", keys = "ctrl+a" }
+
+[[soomfon.button]]
+key = 8
+label = "Select All"
+color = "#16a085"
+glyph = "E8B3"
+action = { type = "hotkey", keys = "ctrl+a" }
+
+[[soomfon.button]]
+key = 9
+label = "Save"
+color = "#2c3e50"
+glyph = "E74E"
+action = { type = "hotkey", keys = "ctrl+s" }
+
+[[soomfon.button]]
+key = 10
+label = "Snip"
+color = "#d35400"
+glyph = "E7A8"
+action = { type = "hotkey", keys = "win+shift+s" }
+
+[[soomfon.button]]
+key = 11
+label = "Full Screen"
+color = "#e67e22"
+glyph = "E722"
+action = { type = "hotkey", keys = "printscreen" }
+
+[[soomfon.button]]
+key = 12
+label = "Window"
+color = "#f39c12"
+glyph = "E737"
+action = { type = "hotkey", keys = "alt+printscreen" }
+
+[[soomfon.button]]
+key = 13
+label = "Record"
+color = "#c0392b"
+glyph = "E714"
+action = { type = "hotkey", keys = "win+shift+r" }
+
+[[soomfon.button]]
+key = 14
+label = "Screenshots"
+color = "#2c3e50"
+glyph = "E8B7"
+action = { type = "run", command = "%USERPROFILE%\\Pictures\\Screenshots" }
