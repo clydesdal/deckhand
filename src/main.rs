@@ -1,5 +1,5 @@
-//! DeckHand – drives an Elgato Stream Deck, a Mirabox N1 (ActionRing) and a
-//! Soomfon 15-key controller, without their makers' software.
+//! DeckHand – drives an Elgato Stream Deck, a Mirabox N1 (ActionRing) and
+//! Soomfon's 15-key and 10-key controllers, without their makers' software.
 //!
 //! Lives in the system tray. Reads `config.toml`, draws an icon on each key,
 //! and fires keyboard shortcuts / commands when keys are pressed (and, on the
@@ -52,8 +52,8 @@ static PAUSED: AtomicBool = AtomicBool::new(false);
 static PAUSED_ACK: OnceLock<usize> = OnceLock::new();
 /// How many deck threads have let go of their deck while paused.
 static PAUSED_WORKERS: AtomicU8 = AtomicU8::new(0);
-/// The deck threads: the Stream Deck's, the N1's and the Soomfon's.
-const WORKERS: u8 = 3;
+/// The deck threads: the Stream Deck's, the N1's and the two Soomfons'.
+const WORKERS: u8 = 4;
 
 // Names other programs use to control a running instance (see CONTROL.md).
 const MUTEX_NAME: &str = r"Local\DeckHand.SingleInstance";
@@ -93,6 +93,9 @@ struct Config {
     /// The Soomfon's keys and strip (it has no knob or side buttons).
     #[serde(default)]
     soomfon: N1Config,
+    /// The Soomfon 10's keys, screen and four knobs.
+    #[serde(default)]
+    soomfon10: N1Config,
     /// Where the weather on a strip segment is for.
     #[serde(default)]
     weather: live::WeatherConfig,
@@ -113,6 +116,19 @@ struct N1Config {
     /// The two buttons on the side.
     #[serde(default)]
     side: SideButtons,
+    /// The Soomfon 10's knobs, each with the screen segment over it.
+    #[serde(default, rename = "dial")]
+    dials: Vec<Dial>,
+}
+
+/// One of the Soomfon 10's knobs: `dial = 0..3` left to right, and the same
+/// settings as the N1's knob. Its segment of the screen shows it; a tap on
+/// the segment does what pressing the knob does.
+#[derive(Deserialize, Clone)]
+struct Dial {
+    dial: u8,
+    #[serde(flatten)]
+    knob: Knob,
 }
 
 /// One segment of the N1's strip given its own picture, in place of the
@@ -199,11 +215,19 @@ fn segment_face(label: &str, color: Option<&String>, icon: Option<&String>, glyp
 }
 
 impl N1Config {
+    fn dial(&self, n: u8) -> Option<&Dial> {
+        self.dials.iter().find(|d| d.dial == n)
+    }
+
     /// What a strip segment shows: its own picture if the config gives one,
     /// otherwise the side button's (0, 1) or the knob's (2) under it.
     fn segment(&self, n: u8) -> Option<Button> {
         if let Some(s) = self.strip.iter().find(|s| s.segment == n) {
             return Some(strip_face(s));
+        }
+        if let Some(d) = self.dial(n) {
+            let k = &d.knob;
+            return Some(segment_face(&k.label, k.color.as_ref(), k.icon.as_ref(), k.glyph.as_ref(), describe_knob(k)));
         }
         match n {
             0 | 1 => {
@@ -747,13 +771,13 @@ fn draw_n1_key(deck: &n1::N1, model: n1::Model, b: &Button, base: &Path, fonts: 
 fn draw_n1(deck: &n1::N1, model: n1::Model, cfg: &N1Config, brightness: u8, base: &Path, fonts: &Fonts) -> Result<()> {
     deck.set_brightness(brightness)?;
     deck.clear_all()?;
-    for b in cfg.buttons.iter().filter(|b| b.key < n1::KEYS) {
+    for b in cfg.buttons.iter().filter(|b| b.key < model.keys()) {
         draw_n1_key(deck, model, b, base, fonts, false)?;
         // The deck takes pictures best with a breath between them.
         thread::sleep(Duration::from_millis(10));
     }
-    for n in 0..n1::STRIP_SEGMENTS {
-        draw_n1_segment(deck, cfg, n, base, fonts, false)?;
+    for n in 0..model.strip_segments() {
+        draw_n1_segment(deck, model, cfg, n, base, fonts, false)?;
         thread::sleep(Duration::from_millis(10));
     }
     deck.flush()
@@ -781,17 +805,18 @@ fn render_live(s: &StripSegment, fonts: &Fonts, w: u32, h: u32) -> Option<Dynami
 }
 
 /// The strip segments that show something live.
-fn live_segments(cfg: &N1Config) -> Vec<u8> {
-    cfg.strip.iter().filter(|s| s.show.is_some() && s.segment < n1::STRIP_SEGMENTS).map(|s| s.segment).collect()
+fn live_segments(model: n1::Model, cfg: &N1Config) -> Vec<u8> {
+    cfg.strip.iter().filter(|s| s.show.is_some() && s.segment < model.strip_segments()).map(|s| s.segment).collect()
 }
 
 /// A strip segment: lit while its side button or the knob is held down.
-fn draw_n1_segment(deck: &n1::N1, cfg: &N1Config, n: u8, base: &Path, fonts: &Fonts, pressed: bool) -> Result<()> {
-    if let Some(img) = cfg.strip.iter().find(|s| s.segment == n).and_then(|s| render_live(s, fonts, n1::STRIP_PX, n1::STRIP_PX)) {
+fn draw_n1_segment(deck: &n1::N1, model: n1::Model, cfg: &N1Config, n: u8, base: &Path, fonts: &Fonts, pressed: bool) -> Result<()> {
+    let (w, h) = model.strip_size();
+    if let Some(img) = cfg.strip.iter().find(|s| s.segment == n).and_then(|s| render_live(s, fonts, w, h)) {
         return deck.set_strip_image(n, &img);
     }
     match cfg.segment(n) {
-        Some(face) => deck.set_strip_image(n, &render_face(&face, base, fonts, pressed, n1::STRIP_PX, n1::STRIP_PX)),
+        Some(face) => deck.set_strip_image(n, &render_face(&face, base, fonts, pressed, w, h)),
         None => Ok(()),
     }
 }
@@ -808,13 +833,14 @@ fn act(enigo: &mut Enigo, model: n1::Model, action: Option<&Action>, what: &str)
 
 /// Runs forever (until QUIT): connects to a deck of this model when there is
 /// one, keeps it in PC mode with its keep-alive, serves its keys, knob and
-/// side buttons from its part of the config ([n1] or [soomfon]).
+/// side buttons from its part of the config ([n1], [soomfon] or [soomfon10]).
 fn n1_worker(model: n1::Model, config_path: PathBuf, status: Status, slot: usize) {
     use n1::{Input, Model, Side};
     let name = model.name();
     let part = move |c: Config| match model {
         Model::N1 => c.n1,
         Model::Soomfon => c.soomfon,
+        Model::Soomfon10 => c.soomfon10,
     };
     let set_status = |s: String| set_status_line(&status, slot, s);
     let base_dir = config_path.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
@@ -845,6 +871,7 @@ fn n1_worker(model: n1::Model, config_path: PathBuf, status: Status, slot: usize
         set_status(match model {
             Model::N1 => "Connected: Mirabox N1 (15 keys, knob)".into(),
             Model::Soomfon => "Connected: Soomfon (15 keys)".into(),
+            Model::Soomfon10 => "Connected: Soomfon 10 (10 keys, 4 knobs)".into(),
         });
 
         let result = (|| -> Result<()> {
@@ -876,7 +903,7 @@ fn n1_worker(model: n1::Model, config_path: PathBuf, status: Status, slot: usize
                                 Input::ButtonDown(Side::B) => (1, cfg.side.b.as_ref().and_then(SideButton::action), "side button B"),
                                 _ => (2, cfg.knob.press.as_ref(), "knob press"),
                             };
-                            draw_n1_segment(&deck, &cfg, n, &base_dir, &fonts, true)?;
+                            draw_n1_segment(&deck, model, &cfg, n, &base_dir, &fonts, true)?;
                             deck.flush()?;
                             act(&mut enigo, model, action, what);
                         }
@@ -886,7 +913,20 @@ fn n1_worker(model: n1::Model, config_path: PathBuf, status: Status, slot: usize
                                 Input::ButtonUp(Side::B) => 1,
                                 _ => 2,
                             };
-                            draw_n1_segment(&deck, &cfg, n, &base_dir, &fonts, false)?;
+                            draw_n1_segment(&deck, model, &cfg, n, &base_dir, &fonts, false)?;
+                            deck.flush()?;
+                        }
+                        Input::DialLeft(n) => act(&mut enigo, model, cfg.dial(n).and_then(|d| d.knob.left.as_ref()), &format!("knob {n} left")),
+                        Input::DialRight(n) => act(&mut enigo, model, cfg.dial(n).and_then(|d| d.knob.right.as_ref()), &format!("knob {n} right")),
+                        Input::DialPress(n) | Input::Touch(n) => {
+                            let what = if matches!(input, Input::Touch(_)) { "tap on segment" } else { "knob press" };
+                            log(format!("{name} {what} {n}"));
+                            // No release comes, so the segment flashes.
+                            draw_n1_segment(&deck, model, &cfg, n, &base_dir, &fonts, true)?;
+                            deck.flush()?;
+                            act(&mut enigo, model, cfg.dial(n).and_then(|d| d.knob.press.as_ref()), &format!("knob {n} press"));
+                            thread::sleep(Duration::from_millis(120));
+                            draw_n1_segment(&deck, model, &cfg, n, &base_dir, &fonts, false)?;
                             deck.flush()?;
                         }
                     }
@@ -895,9 +935,9 @@ fn n1_worker(model: n1::Model, config_path: PathBuf, status: Status, slot: usize
                 let now = live::stamp();
                 if now != drawn_at {
                     drawn_at = now;
-                    let live = live_segments(&cfg);
+                    let live = live_segments(model, &cfg);
                     for &n in &live {
-                        draw_n1_segment(&deck, &cfg, n, &base_dir, &fonts, false)?;
+                        draw_n1_segment(&deck, model, &cfg, n, &base_dir, &fonts, false)?;
                     }
                     if !live.is_empty() {
                         deck.flush()?;
@@ -1140,7 +1180,7 @@ fn run() -> Result<()> {
     let _ = PAUSED_ACK.set(create_event(EV_PAUSED, true));
 
     // ---- deck thread ----
-    let status: Status = Arc::new(Mutex::new(vec![String::from("Starting…"), String::new(), String::new()]));
+    let status: Status = Arc::new(Mutex::new(vec![String::from("Starting…"), String::new(), String::new(), String::new()]));
     let workers = [
         {
             let (p, s) = (config_path.clone(), status.clone());
@@ -1153,6 +1193,10 @@ fn run() -> Result<()> {
         {
             let (p, s) = (config_path.clone(), status.clone());
             thread::spawn(move || n1_worker(n1::Model::Soomfon, p, s, 2))
+        },
+        {
+            let (p, s) = (config_path.clone(), status.clone());
+            thread::spawn(move || n1_worker(n1::Model::Soomfon10, p, s, 3))
         },
     ];
     {
@@ -1294,7 +1338,7 @@ mod tests {
         let cfg: Config = toml::from_str(DEFAULT_CONFIG).unwrap();
         assert!(!cfg.buttons.is_empty());
         assert_eq!(cfg.n1.buttons.len(), 15);
-        assert!(cfg.n1.buttons.iter().all(|b| b.key < n1::KEYS));
+        assert!(cfg.n1.buttons.iter().all(|b| b.key < n1::Model::N1.keys()));
         assert!(cfg.n1.knob.left.is_some() && cfg.n1.knob.right.is_some() && cfg.n1.knob.press.is_some());
         assert!(cfg.n1.side.a.is_some() && cfg.n1.side.b.is_some());
         // The strip shows the side buttons' and the knob's own labels.
@@ -1349,7 +1393,24 @@ mod tests {
         let cfg: Config = toml::from_str(DEFAULT_CONFIG).unwrap();
         let mut keys: Vec<u8> = cfg.soomfon.buttons.iter().map(|b| b.key).collect();
         keys.sort();
-        assert_eq!(keys, (0..n1::KEYS).collect::<Vec<u8>>());
+        assert_eq!(keys, (0..15).collect::<Vec<u8>>());
+    }
+
+    /// The shipped config fills the Soomfon 10: ten keys, four knobs, each
+    /// knob's segment named after what it does.
+    #[test]
+    fn the_default_config_has_a_soomfon10_part() {
+        let cfg: Config = toml::from_str(DEFAULT_CONFIG).unwrap();
+        let s = &cfg.soomfon10;
+        let mut keys: Vec<u8> = s.buttons.iter().map(|b| b.key).collect();
+        keys.sort();
+        assert_eq!(keys, (0..10).collect::<Vec<u8>>());
+        for n in 0..4 {
+            let d = s.dial(n).unwrap();
+            assert!(d.knob.left.is_some() && d.knob.right.is_some() && d.knob.press.is_some());
+            assert!(!s.segment(n).unwrap().label.is_empty());
+        }
+        assert_eq!(s.segment(0).unwrap().label, "Volume");
     }
 
     /// A config with no N1 part still reads (the N1 then has nothing on it).
@@ -1364,8 +1425,9 @@ mod tests {
     fn faces_are_drawn_at_the_deck_size() {
         let fonts = Fonts::load().unwrap();
         let b = Button { key: 0, label: "Copy".into(), color: "#2980b9".into(), icon: None, glyph: Some("E8C8".into()), action: Action::Text { text: String::new() } };
-        let img = render_face(&b, Path::new("."), &fonts, false, n1::KEY_W, n1::KEY_H);
-        assert_eq!((img.width(), img.height()), (n1::KEY_W, n1::KEY_H));
+        let (w, h) = n1::Model::N1.key_size();
+        let img = render_face(&b, Path::new("."), &fonts, false, w, h);
+        assert_eq!((img.width(), img.height()), (w, h));
         assert_eq!((render_button(&b, Path::new("."), &fonts, false).width()), KEY_PX);
     }
 }

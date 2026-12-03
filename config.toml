@@ -407,3 +407,131 @@ label = "Screenshots"
 color = "#2c3e50"
 glyph = "E8B7"
 action = { type = "run", command = "%USERPROFILE%\\Pictures\\Screenshots" }
+
+# ======================================================================
+# Soomfon 10: 10 keys in two rows of five, numbered 0-9, a screen under
+# them in four segments, and four knobs under that (dial = 0-3, left to
+# right):
+#
+#    0  1  2  3  4
+#    5  6  7  8  9
+#   [ 0  ][ 1  ][ 2  ][ 3  ]   screen
+#    (0)   (1)   (2)   (3)     knobs
+#
+# Its keys take the same settings as the Stream Deck's, under
+# [[soomfon10.button]]. Each [[soomfon10.dial]] takes the N1 knob's: left
+# and right run once per click turned, press when pushed in (a tap on its
+# segment of the screen does the same), and the segment over it shows its
+# label, glyph and colour. [[soomfon10.strip]] with segment = 0..3 gives a
+# segment a picture of its own, or show = "clock" / "date" / "weather".
+
+[soomfon10]
+brightness = 70
+
+[[soomfon10.dial]]
+dial = 0
+label = "Volume"
+color = "#16a085"
+glyph = "E767"
+left = { type = "hotkey", keys = "volumedown" }
+right = { type = "hotkey", keys = "volumeup" }
+press = { type = "hotkey", keys = "mute" }
+
+[[soomfon10.dial]]
+dial = 1
+label = "Tabs"
+color = "#2471a3"
+glyph = "E737"
+left = { type = "hotkey", keys = "ctrl+shift+tab" }
+right = { type = "hotkey", keys = "ctrl+tab" }
+press = { type = "hotkey", keys = "ctrl+t" }
+
+[[soomfon10.dial]]
+dial = 2
+label = "Page"
+color = "#7d3c98"
+glyph = "E8A5"
+left = { type = "hotkey", keys = "pageup" }
+right = { type = "hotkey", keys = "pagedown" }
+press = { type = "hotkey", keys = "home" }
+
+[[soomfon10.dial]]
+dial = 3
+label = "Undo / Redo"
+color = "#7f8c8d"
+glyph = "E7A7"
+left = { type = "hotkey", keys = "ctrl+z" }
+right = { type = "hotkey", keys = "ctrl+y" }
+press = { type = "hotkey", keys = "ctrl+s" }
+
+# ---- row 1: media and capture ----
+[[soomfon10.button]]
+key = 0
+label = "Previous"
+color = "#8e44ad"
+glyph = "E892"
+action = { type = "hotkey", keys = "prevtrack" }
+
+[[soomfon10.button]]
+key = 1
+label = "Play/Pause"
+color = "#8e44ad"
+glyph = "E768"
+action = { type = "hotkey", keys = "playpause" }
+
+[[soomfon10.button]]
+key = 2
+label = "Next"
+color = "#8e44ad"
+glyph = "E893"
+action = { type = "hotkey", keys = "nexttrack" }
+
+[[soomfon10.button]]
+key = 3
+label = "Snip"
+color = "#d35400"
+glyph = "E7A8"
+action = { type = "hotkey", keys = "win+shift+s" }
+
+[[soomfon10.button]]
+key = 4
+label = "Calculator"
+color = "#2c3e50"
+glyph = "E8EF"
+action = { type = "run", command = "calc" }
+
+# ---- row 2: clipboard ----
+[[soomfon10.button]]
+key = 5
+label = "Cut"
+color = "#c0392b"
+glyph = "E8C6"
+action = { type = "hotkey", keys = "ctrl+x" }
+
+[[soomfon10.button]]
+key = 6
+label = "Copy"
+color = "#2980b9"
+glyph = "E8C8"
+action = { type = "hotkey", keys = "ctrl+c" }
+
+[[soomfon10.button]]
+key = 7
+label = "Paste"
+color = "#27ae60"
+glyph = "E77F"
+action = { type = "hotkey", keys = "ctrl+v" }
+
+[[soomfon10.button]]
+key = 8
+label = "Select All"
+color = "#16a085"
+glyph = "E8B3"
+action = { type = "hotkey", keys = "ctrl+a" }
+
+[[soomfon10.button]]
+key = 9
+label = "Save"
+color = "#2c3e50"
+glyph = "E74E"
+action = { type = "hotkey", keys = "ctrl+s" }

@@ -3,9 +3,9 @@
 ![icon](assets/icon.png)
 
 A small Rust system-tray app that drives an Elgato Stream Deck (15-key), a
-Mirabox N1 (sold as the ActionRing stream dock) and a Soomfon 15-key controller
-**without their makers' software**. All three can be plugged in at once, each
-with its own layout. Keys are set up in a plain `config.toml`. Each key gets a
+Mirabox N1 (sold as the ActionRing stream dock) and Soomfon's 15-key and 10-key
+controllers **without their makers' software**. All of them can be plugged in
+at once, each with its own layout. Keys are set up in a plain `config.toml`. Each key gets a
 label, a colour, an icon and an action: a hotkey, typed text, or a program to launch.
 
 The default layout covers cut/copy/paste, undo/redo and screen capture (snip,
@@ -17,7 +17,7 @@ full screen, window, record).
 
 - Icons from your own PNG/JPG files, or from the built-in Windows *Segoe Fluent Icons* font
 - Edit `config.toml` while it runs and the deck redraws instantly
-- A clock, the date and the local weather on the N1's or the Soomfon's screen strip
+- A clock, the date and the local weather on a screen strip (N1, either Soomfon)
 - System tray menu: edit config, open icons folder, reload, view log,
   pause, **Start with Windows**, quit
 - Reconnects automatically if the deck is unplugged
@@ -145,10 +145,47 @@ show = "clock"
 DeckHand turns the pictures and renumbers the keys to suit the way it sits, and
 keeps it in PC mode the same way as the N1.
 
+## Soomfon 10 (10 keys, 4 knobs)
+
+The Soomfon 10 has 10 keys in two rows of five, a long touchscreen under them in
+four segments, and four knobs under that, one below each segment. Its part of
+`config.toml` is under `[soomfon10]`:
+
+```
+ 0  1  2  3  4
+ 5  6  7  8  9
+[ 0  ][ 1  ][ 2  ][ 3  ]     screen segments
+ (0)   (1)   (2)   (3)       knobs
+```
+
+```toml
+[soomfon10]
+brightness = 70
+
+[[soomfon10.button]]            # same settings as a Stream Deck key
+key = 0
+label = "Play/Pause"
+glyph = "E768"
+action = { type = "hotkey", keys = "playpause" }
+
+[[soomfon10.dial]]              # a knob: dial = 0..3, left to right
+dial = 0
+label = "Volume"                # shown on the segment over the knob
+glyph = "E767"
+left = { type = "hotkey", keys = "volumedown" }   # once per click turned
+right = { type = "hotkey", keys = "volumeup" }
+press = { type = "hotkey", keys = "mute" }        # pushed in, or its segment tapped
+```
+
+Each segment shows what the knob under it does and flashes when the knob is
+pushed or the segment tapped (the deck reports no release). With no label it
+names the action. `[[soomfon10.strip]]` with `segment = 0..3` gives a segment a
+picture of its own, or a clock, the date or the weather (below).
+
 ## Clock, date and weather on the strip
 
-A `[[soomfon.strip]]` or `[[n1.strip]]` segment with `show` set keeps itself up
-to date:
+A `[[soomfon.strip]]`, `[[soomfon10.strip]]` or `[[n1.strip]]` segment with
+`show` set keeps itself up to date:
 
 - `show = "clock"`: the time, with AM/PM under it. `format = "%H:%M"` gives a
   24-hour clock (any [strftime](https://docs.rs/chrono/latest/chrono/format/strftime/) format works).
